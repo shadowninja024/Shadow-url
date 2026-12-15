@@ -21,9 +21,17 @@ OWNER_ID = int((os.environ.get("OWNER_ID") or "0").strip() or "0")
 # Tracks active jobs in warm container memory: job_id -> {"cancelled": bool}
 ACTIVE_JOBS: dict[str, dict[str, bool]] = {}
 
+# Tracks pending YouTube quality choices: sel_id -> {"chat_id": int, "url": str, "formats": dict[str, str]}
+PENDING_CHOICES: dict[str, dict] = {}
+
 
 class JobCancelled(Exception):
     pass
+
+
+def is_youtube_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return "youtube.com" in host or "youtu.be" in host
 
 
 def fmt_bytes(num: float) -> str:
@@ -187,7 +195,6 @@ async def send_doc_via_bot(chat_id: int, file_path: str, tracker: ProgressTracke
                 files={"document": (os.path.basename(file_path), reader)},
             )
         res.raise_for_status()
-        # Clean final text with no progress bar and no button
         await tracker.edit("✅ Done!", reply_markup={"inline_keyboard": []}, force=True)
     finally:
         reader.close()
@@ -213,6 +220,104 @@ def missing_vars() -> list[str]:
     return missing
 
 
+def list_youtube_qualities(url: str) -> tuple[str, list[tuple[str, str, str]]]:
+    """Returns (title, [(choice_key, label, format_spec), ...])."""
+    import yt_dlp
+
+    with yt_dlp.YoutubeDL({"quiet": True, "noplaylist": True}) as ydl:
+        info = ydl.extract_info(url, download=False)
+
+    title = (info.get("title") or "YouTube Video").strip()[:70]
+    formats = info.get("formats") or []
+
+    # Collect video formats by height, preferring mp4 and known file sizes
+    by_height: dict[int, dict] = {}
+    for f in formats:
+        vcodec = f.get("vcodec") or "none"
+        acodec = f.get("acodec") or "none"
+        height = f.get("height")
+        fmt_id = f.get("format_id")
+        if vcodec == "none" or not height or not fmt_id:
+            continue
+        ext = (f.get("ext") or "").lower()
+        size = f.get("filesize") or f.get("filesize_approx") or 0
+        has_audio = acodec != "none"
+        # yt-dlp format selector: use direct fmt_id if progressive, else merge best audio
+        spec = str(fmt_id) if has_audio else f"{fmt_id}+bestaudio/best"
+
+        existing = by_height.get(height)
+        score = (1 if ext == "mp4" else 0, 1 if has_audio else 0, 1 if size else 0)
+        if existing is None or score > existing["_score"]:
+            by_height[height] = {
+                "height": int(height),
+                "ext": ext or "mp4",
+                "size": int(size),
+                "spec": spec,
+                "_score": score,
+            }
+
+    options: list[tuple[str, str, str]] = []
+    for idx, h in enumerate(sorted(by_height.keys(), reverse=True)[:6]):
+        item = by_height[h]
+        sz_str = fmt_bytes(item["size"]) if item["size"] > 0 else "Size N/A"
+        label = f"🎬 {item['height']}p ({item['ext']}) — {sz_str}"
+        options.append((f"q{idx}", label, item["spec"]))
+
+    # Also offer an audio-only option if available
+    audio_candidates = [
+        f for f in formats
+        if (f.get("vcodec") or "none") == "none" and (f.get("acodec") or "none") != "none" and f.get("format_id")
+    ]
+    if audio_candidates:
+        best_audio = max(
+            audio_candidates,
+            key=lambda x: float(x.get("abr") or x.get("tbr") or 0),
+        )
+        asz = int(best_audio.get("filesize") or best_audio.get("filesize_approx") or 0)
+        asz_str = fmt_bytes(asz) if asz > 0 else "Size N/A"
+        options.append(("aud", f"🎵 Audio Only — {asz_str}", str(best_audio["format_id"])))
+
+    return title, options
+
+
+async def present_youtube_qualities(chat_id: int, url: str) -> None:
+    msg_id = await send_status_msg(chat_id, "🔍 Fetching available qualities...")
+    try:
+        title, options = await asyncio.to_thread(list_youtube_qualities, url)
+    except Exception as e:
+        await httpx.AsyncClient(timeout=15.0).post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageText",
+            json={"chat_id": chat_id, "message_id": msg_id, "text": f"❌ Error: {e}"},
+        )
+        return
+
+    if not options:
+        await handle_url(chat_id, url, format_spec="best[ext=mp4]/best", status_msg_id=msg_id)
+        return
+
+    sel_id = uuid.uuid4().hex[:8]
+    PENDING_CHOICES[sel_id] = {
+        "chat_id": chat_id,
+        "url": url,
+        "formats": {k: spec for k, _, spec in options},
+    }
+
+    rows = [
+        [{"text": label, "callback_data": f"dl:{sel_id}:{k}"}]
+        for k, label, _ in options
+    ]
+    await httpx.AsyncClient(timeout=15.0).post(
+        f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageText",
+        json={
+            "chat_id": chat_id,
+            "message_id": msg_id,
+            "text": f"<b>{title}</b>\nChoose quality to download:",
+            "parse_mode": "HTML",
+            "reply_markup": {"inline_keyboard": rows},
+        },
+    )
+
+
 async def download_direct(url: str, path: str, tracker: ProgressTracker) -> None:
     start = time.monotonic()
     downloaded = 0
@@ -236,7 +341,7 @@ async def download_direct(url: str, path: str, tracker: ProgressTracker) -> None
                         )
 
 
-def download_with_ytdlp(url: str, tmp_dir: str, tracker: ProgressTracker) -> str:
+def download_with_ytdlp(url: str, tmp_dir: str, tracker: ProgressTracker, format_spec: str) -> str:
     import yt_dlp
 
     def hook(d: dict) -> None:
@@ -252,7 +357,7 @@ def download_with_ytdlp(url: str, tmp_dir: str, tracker: ProgressTracker) -> str
     out_template = os.path.join(tmp_dir, "%(title).80s.%(ext)s")
     ydl_opts = {
         "outtmpl": out_template,
-        "format": "best[ext=mp4]/best",
+        "format": format_spec,
         "noplaylist": True,
         "quiet": True,
         "progress_hooks": [hook],
@@ -270,7 +375,12 @@ def download_with_ytdlp(url: str, tmp_dir: str, tracker: ProgressTracker) -> str
         return max(files, key=os.path.getsize)
 
 
-async def handle_url(chat_id: int, url: str) -> None:
+async def handle_url(
+    chat_id: int,
+    url: str,
+    format_spec: str = "best[ext=mp4]/best",
+    status_msg_id: int = 0,
+) -> None:
     missing = missing_vars()
     if missing:
         await send_status_msg(chat_id, f"Missing vars: {', '.join(missing)}")
@@ -279,17 +389,32 @@ async def handle_url(chat_id: int, url: str) -> None:
     job_id = uuid.uuid4().hex[:10]
     ACTIVE_JOBS[job_id] = {"cancelled": False}
     loop = asyncio.get_running_loop()
-    msg_id = await send_status_msg(
-        chat_id,
-        "⬇️ Starting download...\n[□□□□□□□□□□□□] 0.0%",
-        reply_markup=cancel_keyboard(job_id),
-    )
+
+    if status_msg_id:
+        msg_id = status_msg_id
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            await client.post(
+                f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageText",
+                json={
+                    "chat_id": chat_id,
+                    "message_id": msg_id,
+                    "text": "⬇️ Starting download...\n[□□□□□□□□□□□□] 0.0%",
+                    "reply_markup": cancel_keyboard(job_id),
+                },
+            )
+    else:
+        msg_id = await send_status_msg(
+            chat_id,
+            "⬇️ Starting download...\n[□□□□□□□□□□□□] 0.0%",
+            reply_markup=cancel_keyboard(job_id),
+        )
+
     tracker = ProgressTracker(chat_id, msg_id, job_id, loop)
     tmp_dir = tempfile.mkdtemp(prefix="shadow_")
 
     try:
         try:
-            file_path = await asyncio.to_thread(download_with_ytdlp, url, tmp_dir, tracker)
+            file_path = await asyncio.to_thread(download_with_ytdlp, url, tmp_dir, tracker, format_spec)
         except JobCancelled:
             raise
         except Exception:
@@ -353,6 +478,25 @@ async def webhook(request: Request):
                             f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageReplyMarkup",
                             json={"chat_id": chat_id, "message_id": message_id, "reply_markup": {"inline_keyboard": []}},
                         )
+            return {"ok": True}
+
+        if cb_data.startswith("dl:"):
+            parts = cb_data.split(":", 2)
+            if len(parts) == 3:
+                _, sel_id, choice_key = parts
+                entry = PENDING_CHOICES.pop(sel_id, None)
+                if not entry or choice_key not in entry.get("formats", {}):
+                    await answer_callback(cb_id, "Selection expired. Send link again.")
+                    return {"ok": True}
+                await answer_callback(cb_id, "Starting download...")
+                await handle_url(
+                    chat_id=int(entry["chat_id"]),
+                    url=entry["url"],
+                    format_spec=entry["formats"][choice_key],
+                    status_msg_id=int(message_id or 0),
+                )
+            return {"ok": True}
+
         return {"ok": True}
 
     msg = data.get("message") or data.get("edited_message")
@@ -372,9 +516,11 @@ async def webhook(request: Request):
         return {"ok": True}
 
     if text.startswith("http://") or text.startswith("https://"):
-        await handle_url(chat_id, text)
+        if is_youtube_url(text):
+            await present_youtube_qualities(chat_id, text)
+        else:
+            await handle_url(chat_id, text)
         return {"ok": True}
 
     await send_status_msg(chat_id, "Send /start or a link.")
     return {"ok": True}
-    
