@@ -273,47 +273,115 @@ def _friendly_title(file_path: str, url: str = "") -> str:
     return base.replace("_", " ").strip()[:120] or "video"
 
 
-def _build_video_thumbnail(file_path: str, tmp_dir: str) -> tuple[str | None, int, int, int]:
-    """
-    Extracts a JPEG thumbnail at 2s (or 0s fallback) and reads duration/width/height via ffmpeg/ffprobe
-    if available on the runtime. Returns (thumb_path_or_None, duration_sec, width, height).
-    """
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if not ffmpeg_bin:
-        return None, 0, 0, 0
-
-    thumb_path = os.path.join(tmp_dir, "thumb.jpg")
-    for seek in ("00:00:02", "00:00:00"):
-        try:
-            proc = os.run if hasattr(os, "run") else None
-            import subprocess
-            res = subprocess.run(
-                [
-                    ffmpeg_bin,
-                    "-y",
-                    "-ss",
-                    seek,
-                    "-i",
-                    file_path,
-                    "-vframes",
-                    "1",
-                    "-vf",
-                    "scale=320:-2:force_original_aspect_ratio=decrease",
-                    "-q:v",
-                    "5",
-                    thumb_path,
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=20,
-            )
-            if res.returncode == 0 and os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 0:
+def _probe_video_meta(file_path: str) -> tuple[int, int, int]:
+    """Returns (duration_sec, width, height) using ffprobe if available."""
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin:
+        return 0, 0, 0
+    try:
+        import subprocess, json
+        res = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v", "quiet",
+                "-print_format", "json",
+                "-show_format",
+                "-show_streams",
+                file_path,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode != 0 or not res.stdout:
+            return 0, 0, 0
+        data = json.loads(res.stdout)
+        dur = int(float(((data.get("format") or {}).get("duration")) or 0))
+        w = 0
+        h = 0
+        for st in (data.get("streams") or []):
+            if st.get("codec_type") == "video":
+                w = int(st.get("width") or 0)
+                h = int(st.get("height") or 0)
+                if dur <= 0 and st.get("duration"):
+                    dur = int(float(st["duration"]))
                 break
-        except Exception:
-            pass
+        return max(dur, 0), max(w, 0), max(h, 0)
+    except Exception:
+        return 0, 0, 0
 
-    final_thumb = thumb_path if (os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 0) else None
-    return final_thumb, 0, 0, 0
+
+def _make_card_thumbnail(thumb_path: str, title: str, size_label: str) -> str | None:
+    """Generates a 320x180 JPEG preview card so Telegram always shows a thumbnail."""
+    try:
+        from PIL import Image, ImageDraw
+
+        w, h = 320, 180
+        img = Image.new("RGB", (w, h), (22, 27, 46))
+        draw = ImageDraw.Draw(img)
+
+        # Teal-and-warm accent stripes
+        for x in range(w):
+            t = x / max(w - 1, 1)
+            r = int(20 + t * 210)
+            g = int(140 - t * 65)
+            b = int(175 - t * 115)
+            draw.line([(x, 0), (x, 6)], fill=(r, g, b))
+
+        # Play triangle badge in center-top
+        cx, cy = w // 2, 66
+        draw.ellipse([cx - 24, cy - 24, cx + 24, cy + 24], fill=(35, 165, 195))
+        draw.polygon([(cx - 8, cy - 11), (cx - 8, cy + 11), (cx + 12, cy)], fill=(255, 255, 255))
+
+        clean_title = (title or "Video").strip()
+        if len(clean_title) > 34:
+            clean_title = clean_title[:31] + "..."
+
+        draw.text((16, 104), clean_title, fill=(245, 248, 255))
+        if size_label:
+            draw.text((16, 132), f"📦 {size_label}", fill=(255, 185, 90))
+
+        img.save(thumb_path, format="JPEG", quality=85)
+        if os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 0:
+            return thumb_path
+    except Exception:
+        pass
+    return None
+
+
+def _build_video_thumbnail(file_path: str, tmp_dir: str, title: str = "", size_label: str = "") -> tuple[str | None, int, int, int]:
+    """
+    Tries ffmpeg frame capture + ffprobe metadata first; falls back to a generated JPEG card
+    when ffmpeg is not installed or frame extraction fails.
+    """
+    duration, width, height = _probe_video_meta(file_path)
+    ffmpeg_bin = shutil.which("ffmpeg")
+    thumb_path = os.path.join(tmp_dir, "thumb.jpg")
+
+    if ffmpeg_bin:
+        import subprocess
+        for cmd in (
+            [
+                ffmpeg_bin, "-y", "-ss", "00:00:01", "-i", file_path,
+                "-vframes", "1", "-vf", "scale=320:-2:force_original_aspect_ratio=decrease",
+                "-q:v", "5", thumb_path,
+            ],
+            [
+                ffmpeg_bin, "-y", "-i", file_path, "-ss", "00:00:01",
+                "-vframes", "1", "-vf", "scale=320:-2:force_original_aspect_ratio=decrease",
+                "-q:v", "5", thumb_path,
+            ],
+        ):
+            try:
+                res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+                if res.returncode == 0 and os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 0:
+                    return thumb_path, duration, width, height
+            except Exception:
+                pass
+
+    generated = _make_card_thumbnail(thumb_path, title, size_label)
+    return generated, duration, width, height
 
 
 async def send_doc_via_bot(
@@ -333,7 +401,7 @@ async def send_doc_via_bot(
 
     thumb_path, duration, width, height = (None, 0, 0, 0)
     if kind == "video" and tmp_dir:
-        thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, tmp_dir)
+        thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, tmp_dir, title, fmt_bytes(total_size))
 
     def on_upload_bytes(sent: int, speed: float) -> None:
         pct = (sent / total_size * 100.0) if total_size > 0 else 0.0
@@ -408,7 +476,7 @@ async def send_doc_via_user_session(
 
     thumb_path, duration, width, height = (None, 0, 0, 0)
     if kind == "video" and tmp_dir:
-        thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, tmp_dir)
+        thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, tmp_dir, title, fmt_bytes(total_size))
 
     async def on_progress(current: int, total: int) -> None:
         nonlocal last_ui_update
@@ -781,7 +849,8 @@ async def _process_webhook(request: Request):
         await handle_url(chat_id, text, format_spec=ANY_AVAILABLE_FORMAT)
         return {"ok": True}
 
-    await send_status_msg(chat_id, "Send /start or a link.")
+    if chat_id > 0:
+        await send_status_msg(chat_id, "Send /start or a link.")
     return {"ok": True}
 
 
