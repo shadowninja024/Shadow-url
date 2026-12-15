@@ -241,22 +241,41 @@ async def answer_callback(callback_query_id: str, text: str) -> None:
         pass
 
 
+VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts"}
+AUDIO_EXTS = {".mp3", ".m4a", ".ogg", ".opus", ".flac", ".wav", ".aac"}
+
+
+def _media_kind(file_path: str) -> str:
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext in VIDEO_EXTS:
+        return "video"
+    if ext in AUDIO_EXTS:
+        return "audio"
+    return "document"
+
+
 async def send_doc_via_bot(chat_id: int, file_path: str, tracker: ProgressTracker) -> None:
     if tracker.is_cancelled():
         raise JobCancelled()
     total_size = os.path.getsize(file_path)
+    kind = _media_kind(file_path)
+    endpoint = "sendVideo" if kind == "video" else ("sendAudio" if kind == "audio" else "sendDocument")
+    field_name = "video" if kind == "video" else ("audio" if kind == "audio" else "document")
 
     def on_upload_bytes(sent: int, speed: float) -> None:
         pct = (sent / total_size * 100.0) if total_size > 0 else 0.0
-        tracker.update_from_thread("⬆️ Uploading...", pct, speed, sent, total_size)
+        tracker.update_from_thread("⬆️ Uploading (Streamable)...", pct, speed, sent, total_size)
 
     reader = UploadFileReader(file_path, on_upload_bytes, tracker.is_cancelled)
     try:
         client = await get_http_client()
+        data_payload = {"chat_id": str(chat_id), "caption": os.path.basename(file_path)}
+        if kind == "video":
+            data_payload["supports_streaming"] = "true"
         res = await client.post(
-            f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument",
-            data={"chat_id": str(chat_id), "caption": os.path.basename(file_path)},
-            files={"document": (os.path.basename(file_path), reader)},
+            f"https://api.telegram.org/bot{BOT_TOKEN}/{endpoint}",
+            data=data_payload,
+            files={field_name: (os.path.basename(file_path), reader)},
             timeout=240.0,
         )
         res.raise_for_status()
@@ -267,12 +286,12 @@ async def send_doc_via_bot(chat_id: int, file_path: str, tracker: ProgressTracke
 
 async def _resolve_user_target(client: Client, chat_id: int) -> int | str:
     try:
-        async for _ in client.get_dialogs(limit=20):
+        async for _ in client.get_dialogs(limit=15):
             break
     except Exception:
         pass
 
-    for candidate in ([chat_id, OWNER_ID, "me"] if OWNER_ID else [chat_id, "me"]):
+    for candidate in (["me", OWNER_ID, chat_id] if OWNER_ID else ["me", chat_id]):
         if not candidate:
             continue
         try:
@@ -290,6 +309,7 @@ async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: Progr
         raise RuntimeError("Missing TELEGRAM_API, TELEGRAM_HASH, or USER_SESSION_STRING for user-session upload.")
 
     total_size = os.path.getsize(file_path)
+    kind = _media_kind(file_path)
     start_time = time.monotonic()
     last_ui_update = 0.0
 
@@ -305,7 +325,7 @@ async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: Progr
         speed = current / max(now - start_time, 0.05)
         pct = (current / eff_total * 100.0) if eff_total > 0 else 0.0
         await tracker.edit(
-            tracker.render("⬆️ Uploading (User Session)...", pct, speed, current, eff_total),
+            tracker.render("⬆️ Uploading Streamable (User Session)...", pct, speed, current, eff_total),
             reply_markup=cancel_keyboard(tracker.job_id),
             force=True,
         )
@@ -320,16 +340,86 @@ async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: Progr
         sleep_threshold=30,
     )
 
-    async with app_client:
+    try:
+        await app_client.connect()
+        try:
+            await app_client.get_me()
+        except Exception:
+            pass
         if tracker.is_cancelled():
             raise JobCancelled()
         target = await _resolve_user_target(app_client, chat_id)
-        await app_client.send_document(
-            chat_id=target,
-            document=file_path,
-            caption=os.path.basename(file_path),
-            progress=on_progress,
+
+        async def _send_streamable():
+            if kind == "video":
+                return await app_client.send_video(
+                    chat_id=target,
+                    video=file_path,
+                    caption=os.path.basename(file_path),
+                    supports_streaming=True,
+                    progress=on_progress,
+                )
+            if kind == "audio":
+                return await app_client.send_audio(
+                    chat_id=target,
+                    audio=file_path,
+                    caption=os.path.basename(file_path),
+                    progress=on_progress,
+                )
+            return await app_client.send_document(
+                chat_id=target,
+                document=file_path,
+                caption=os.path.basename(file_path),
+                progress=on_progress,
+            )
+
+        sent_msg = await asyncio.shield(_send_streamable())
+        dest_label = "Saved Messages (your Telegram account)" if target == "me" else str(target)
+        forwarded_to_chat = False
+        if sent_msg and str(target) != str(chat_id):
+            try:
+                await app_client.copy_message(
+                    chat_id=chat_id,
+                    from_chat_id=sent_msg.chat.id,
+                    message_id=sent_msg.id,
+                )
+                forwarded_to_chat = True
+            except Exception:
+                forwarded_to_chat = False
+
+        if BOT_TOKEN:
+            try:
+                client = await get_http_client()
+                format_label = "streamable video" if kind == "video" else ("audio" if kind == "audio" else "file")
+                if forwarded_to_chat:
+                    note = f"🎬 Uploaded {format_label} ({fmt_bytes(total_size)}): {os.path.basename(file_path)}"
+                else:
+                    note = (
+                        f"🎬 Uploaded {format_label} ({fmt_bytes(total_size)}): {os.path.basename(file_path)}\n"
+                        f"Saved in: {dest_label}\n"
+                        f"(Telegram blocks user accounts from posting directly into a bot DM; put both the bot and your user account in a group chat to receive >50 MB uploads directly in-chat.)"
+                    )
+                await client.post(
+                    f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+                    json={"chat_id": chat_id, "text": note},
+                    timeout=10.0,
+                )
+            except Exception:
+                pass
+    except Exception as exc:
+        await tracker.edit(
+            f"⚠️ User Session upload failed ({type(exc).__name__}: {exc}).\n"
+            f"File size: {fmt_bytes(total_size)} (exceeds 50 MB Bot API limit).",
+            reply_markup={"inline_keyboard": []},
+            force=True,
         )
+        return
+    finally:
+        try:
+            if app_client.is_connected:
+                await app_client.disconnect()
+        except Exception:
+            pass
 
     await tracker.edit("✅ Done!", reply_markup={"inline_keyboard": []}, force=True)
 
