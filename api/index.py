@@ -18,11 +18,12 @@ BOT_TOKEN = (os.environ.get("BOT_TOKEN") or "").strip()
 USER_SESSION_STRING = (os.environ.get("USER_SESSION_STRING") or "").strip()
 OWNER_ID = int((os.environ.get("OWNER_ID") or "0").strip() or "0")
 YTDLP_PROXY = (os.environ.get("YTDLP_PROXY") or "").strip()
+YT_COOKIES = os.environ.get("YT_COOKIES") or ""
 
 DEFAULT_MAX_1080P_FORMAT = "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
 PLAYER_CLIENT_ATTEMPTS = [
-    ["tv_embedded", "web_safari"],
-    ["mweb", "default"],
+    ["web_safari", "mweb"],
+    ["default", "mweb"],
     ["web"],
 ]
 
@@ -34,12 +35,33 @@ class JobCancelled(Exception):
     pass
 
 
-def build_ytdlp_opts(clients: list[str] | None = None) -> dict:
+def normalize_cookies_text(raw: str) -> str:
+    cleaned = raw.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned:
+        return ""
+    if "# Netscape HTTP Cookie File" not in cleaned and "\\n" in cleaned:
+        cleaned = cleaned.replace("\\n", "\n").replace("\\t", "\t").strip()
+    return cleaned + "\n"
+
+
+def write_cookies_file(tmp_dir: str) -> str | None:
+    normalized = normalize_cookies_text(YT_COOKIES)
+    if not normalized:
+        return None
+    cookie_path = os.path.join(tmp_dir, "cookies.txt")
+    with open(cookie_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(normalized)
+    return cookie_path
+
+
+def build_ytdlp_opts(clients: list[str] | None = None, cookie_path: str | None = None) -> dict:
     opts: dict = {
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
     }
+    if cookie_path:
+        opts["cookiefile"] = cookie_path
     if clients:
         opts["extractor_args"] = {"youtube": {"player_client": clients}}
     if YTDLP_PROXY:
@@ -241,6 +263,7 @@ def _run_ytdlp_once(
     tracker: ProgressTracker,
     format_spec: str,
     clients: list[str] | None = None,
+    cookie_path: str | None = None,
 ) -> str:
     import yt_dlp
 
@@ -254,7 +277,7 @@ def _run_ytdlp_once(
             pct = (downloaded / total * 100.0) if total > 0 else 0.0
             tracker.update_from_thread("⬇️ Downloading...", pct, speed, downloaded, total)
 
-    ydl_opts = build_ytdlp_opts(clients)
+    ydl_opts = build_ytdlp_opts(clients=clients, cookie_path=cookie_path)
     ydl_opts.update({
         "outtmpl": os.path.join(tmp_dir, "%(title).80s.%(ext)s"),
         "format": format_spec,
@@ -274,19 +297,34 @@ def _run_ytdlp_once(
 
 
 def download_with_ytdlp(url: str, tmp_dir: str, tracker: ProgressTracker, format_spec: str) -> str:
+    cookie_path = write_cookies_file(tmp_dir)
     last_err: Exception | None = None
     for clients in PLAYER_CLIENT_ATTEMPTS:
         if tracker.is_cancelled():
             raise JobCancelled()
         try:
-            return _run_ytdlp_once(url, tmp_dir, tracker, format_spec, clients=clients)
+            return _run_ytdlp_once(
+                url,
+                tmp_dir,
+                tracker,
+                format_spec,
+                clients=clients,
+                cookie_path=cookie_path,
+            )
         except JobCancelled:
             raise
         except Exception as e:
             last_err = e
             if "Requested format is not available" in str(e):
                 try:
-                    return _run_ytdlp_once(url, tmp_dir, tracker, "best", clients=clients)
+                    return _run_ytdlp_once(
+                        url,
+                        tmp_dir,
+                        tracker,
+                        "best",
+                        clients=clients,
+                        cookie_path=cookie_path,
+                    )
                 except JobCancelled:
                     raise
                 except Exception as fallback_err:
