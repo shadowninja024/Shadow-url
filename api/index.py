@@ -312,6 +312,104 @@ def _probe_video_meta(file_path: str) -> tuple[int, int, int]:
         return 0, 0, 0
 
 
+def _write_basic_jpeg(path: str, width: int = 160, height: int = 90) -> str | None:
+    """Writes a valid baseline JPEG without external dependencies."""
+    import struct as _struct
+
+    try:
+        def marker(code: int, payload: bytes) -> bytes:
+            return b"\xff" + bytes([code]) + _struct.pack(">H", len(payload) + 2) + payload
+
+        w = max(16, ((width + 15) // 16) * 16)
+        h = max(16, ((height + 15) // 16) * 16)
+
+        qt = bytes([16] * 64)
+        soi = b"\xff\xd8"
+        app0 = marker(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+        dqt0 = marker(0xDB, b"\x00" + qt)
+        dqt1 = marker(0xDB, b"\x01" + qt)
+        sof0 = marker(
+            0xC0,
+            b"\x08"
+            + _struct.pack(">HH", h, w)
+            + b"\x03"
+            + b"\x01\x22\x00"
+            + b"\x02\x11\x01"
+            + b"\x03\x11\x01",
+        )
+
+        dc_luma_bits = bytes([0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0])
+        dc_luma_vals = bytes(range(12))
+        dc_chroma_bits = bytes([0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0])
+        dc_chroma_vals = bytes(range(12))
+        ac_luma_bits = bytes([0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7D])
+        ac_luma_vals = bytes([
+            0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07,
+            0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xA1, 0x08, 0x23, 0x42, 0xB1, 0xC1, 0x15, 0x52, 0xD1, 0xF0,
+            0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0A, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x25, 0x26, 0x27, 0x28,
+            0x29, 0x2A, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+            0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+            0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
+            0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7,
+            0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5,
+            0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE1, 0xE2,
+            0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8,
+            0xF9, 0xFA,
+        ])
+        ac_chroma_bits = ac_luma_bits
+        ac_chroma_vals = ac_luma_vals
+
+        dht = (
+            marker(0xC4, b"\x00" + dc_luma_bits + dc_luma_vals)
+            + marker(0xC4, b"\x01" + dc_chroma_bits + dc_chroma_vals)
+            + marker(0xC4, b"\x10" + ac_luma_bits + ac_luma_vals)
+            + marker(0xC4, b"\x11" + ac_chroma_bits + ac_chroma_vals)
+        )
+        sos = marker(0xDA, b"\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00")
+
+        bit_acc = 0
+        bit_cnt = 0
+        out_bytes = bytearray()
+
+        def push_bits(val: int, nbits: int) -> None:
+            nonlocal bit_acc, bit_cnt
+            for i in range(nbits - 1, -1, -1):
+                bit_acc = (bit_acc << 1) | ((val >> i) & 1)
+                bit_cnt += 1
+                if bit_cnt == 8:
+                    out_bytes.append(bit_acc)
+                    if bit_acc == 0xFF:
+                        out_bytes.append(0x00)
+                    bit_acc = 0
+                    bit_cnt = 0
+
+        mcu_cols = w // 16
+        mcu_rows = h // 16
+        for _ in range(mcu_rows * mcu_cols):
+            for _ in range(4):
+                push_bits(0b00, 2)
+                push_bits(0b1010, 4)
+            for _ in range(2):
+                push_bits(0b00, 2)
+                push_bits(0b1010, 4)
+
+        if bit_cnt > 0:
+            bit_acc = (bit_acc << (8 - bit_cnt)) | ((1 << (8 - bit_cnt)) - 1)
+            out_bytes.append(bit_acc)
+            if bit_acc == 0xFF:
+                out_bytes.append(0x00)
+
+        eoi = b"\xff\xd9"
+        with open(path, "wb") as f:
+            f.write(soi + app0 + dqt0 + dqt1 + sof0 + dht + sos + bytes(out_bytes) + eoi)
+
+        if os.path.exists(path) and os.path.getsize(path) > 0:
+            return path
+    except Exception:
+        pass
+    return None
+
+
 def _make_card_thumbnail(thumb_path: str, title: str, size_label: str) -> str | None:
     """Generates a 320x180 JPEG preview card so Telegram always shows a thumbnail."""
     try:
@@ -347,7 +445,7 @@ def _make_card_thumbnail(thumb_path: str, title: str, size_label: str) -> str | 
             return thumb_path
     except Exception:
         pass
-    return None
+    return _write_basic_jpeg(thumb_path)
 
 
 def _build_video_thumbnail(file_path: str, tmp_dir: str, title: str = "", size_label: str = "") -> tuple[str | None, int, int, int]:
