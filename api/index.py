@@ -4,6 +4,7 @@ import os
 import shutil
 import tempfile
 import time
+import uuid
 from urllib.parse import urlparse
 
 import httpx
@@ -16,6 +17,13 @@ API_HASH = (os.environ.get("TELEGRAM_HASH") or "").strip()
 BOT_TOKEN = (os.environ.get("BOT_TOKEN") or "").strip()
 USER_SESSION_STRING = (os.environ.get("USER_SESSION_STRING") or "").strip()
 OWNER_ID = int((os.environ.get("OWNER_ID") or "0").strip() or "0")
+
+# Tracks active jobs in warm container memory: job_id -> {"cancelled": bool}
+ACTIVE_JOBS: dict[str, dict[str, bool]] = {}
+
+
+class JobCancelled(Exception):
+    pass
 
 
 def fmt_bytes(num: float) -> str:
@@ -34,13 +42,26 @@ def make_bar(pct: float, length: int = 12) -> str:
     return "■" * filled + "□" * (length - filled)
 
 
+def cancel_keyboard(job_id: str) -> dict:
+    return {
+        "inline_keyboard": [
+            [{"text": "❌ Cancel", "callback_data": f"cancel:{job_id}"}]
+        ]
+    }
+
+
 class ProgressTracker:
-    def __init__(self, chat_id: int, message_id: int, loop: asyncio.AbstractEventLoop):
+    def __init__(self, chat_id: int, message_id: int, job_id: str, loop: asyncio.AbstractEventLoop):
         self.chat_id = chat_id
         self.message_id = message_id
+        self.job_id = job_id
         self.loop = loop
         self.last_edit = 0.0
         self.last_text = ""
+
+    def is_cancelled(self) -> bool:
+        job = ACTIVE_JOBS.get(self.job_id)
+        return bool(job and job.get("cancelled"))
 
     def render(self, stage: str, pct: float, speed_bps: float, done_bytes: int, total_bytes: int) -> str:
         bar = make_bar(pct)
@@ -52,30 +73,35 @@ class ProgressTracker:
             f"📦 {size_part}  |  ⚡ {speed_part}"
         )
 
-    async def _edit(self, text: str, force: bool = False) -> None:
+    async def edit(self, text: str, reply_markup: dict | None = None, force: bool = False) -> None:
         if not BOT_TOKEN or not self.message_id:
             return
         now = time.monotonic()
         if not force and (now - self.last_edit) < 1.2:
             return
-        if text == self.last_text and not force:
+        if text == self.last_text and reply_markup is None and not force:
             return
         self.last_edit = now
         self.last_text = text
+        payload: dict = {
+            "chat_id": self.chat_id,
+            "message_id": self.message_id,
+            "text": text,
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 await client.post(
                     f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageText",
-                    json={
-                        "chat_id": self.chat_id,
-                        "message_id": self.message_id,
-                        "text": text,
-                    },
+                    json=payload,
                 )
         except Exception:
             pass
 
     def update_from_thread(self, stage: str, pct: float, speed_bps: float, done_bytes: int, total_bytes: int) -> None:
+        if self.is_cancelled():
+            raise JobCancelled()
         now = time.monotonic()
         if (now - self.last_edit) < 1.2:
             return
@@ -84,18 +110,24 @@ class ProgressTracker:
             return
         self.last_edit = now
         self.last_text = text
-        asyncio.run_coroutine_threadsafe(self._edit(text, force=True), self.loop)
+        asyncio.run_coroutine_threadsafe(
+            self.edit(text, reply_markup=cancel_keyboard(self.job_id), force=True),
+            self.loop,
+        )
 
 
 class UploadFileReader:
-    def __init__(self, path: str, on_bytes, chunk_size: int = 256 * 1024):
+    def __init__(self, path: str, on_bytes, check_cancel, chunk_size: int = 256 * 1024):
         self._f = open(path, "rb")
         self._on_bytes = on_bytes
+        self._check_cancel = check_cancel
         self._chunk_size = chunk_size
         self._sent = 0
         self._start = time.monotonic()
 
     def read(self, size: int = -1) -> bytes:
+        if self._check_cancel():
+            raise JobCancelled()
         to_read = self._chunk_size if size is None or size < 0 else min(size, self._chunk_size)
         data = self._f.read(to_read)
         if data:
@@ -109,26 +141,44 @@ class UploadFileReader:
         self._f.close()
 
 
-async def send_status_msg(chat_id: int, text: str) -> int:
+async def send_status_msg(chat_id: int, text: str, reply_markup: dict | None = None) -> int:
     if not BOT_TOKEN:
         return 0
+    payload: dict = {"chat_id": chat_id, "text": text}
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup
     async with httpx.AsyncClient(timeout=20.0) as client:
         res = await client.post(
             f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-            json={"chat_id": chat_id, "text": text},
+            json=payload,
         )
         data = res.json()
         return int(((data.get("result") or {}).get("message_id")) or 0)
 
 
+async def answer_callback(callback_query_id: str, text: str) -> None:
+    if not BOT_TOKEN:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            await client.post(
+                f"https://api.telegram.org/bot{BOT_TOKEN}/answerCallbackQuery",
+                json={"callback_query_id": callback_query_id, "text": text},
+            )
+    except Exception:
+        pass
+
+
 async def send_doc_via_bot(chat_id: int, file_path: str, tracker: ProgressTracker) -> None:
+    if tracker.is_cancelled():
+        raise JobCancelled()
     total_size = os.path.getsize(file_path)
 
     def on_upload_bytes(sent: int, speed: float) -> None:
         pct = (sent / total_size * 100.0) if total_size > 0 else 0.0
         tracker.update_from_thread("⬆️ Uploading...", pct, speed, sent, total_size)
 
-    reader = UploadFileReader(file_path, on_upload_bytes)
+    reader = UploadFileReader(file_path, on_upload_bytes, tracker.is_cancelled)
     try:
         async with httpx.AsyncClient(timeout=240.0) as client:
             res = await client.post(
@@ -137,10 +187,8 @@ async def send_doc_via_bot(chat_id: int, file_path: str, tracker: ProgressTracke
                 files={"document": (os.path.basename(file_path), reader)},
             )
         res.raise_for_status()
-        await tracker._edit(
-            tracker.render("✅ Done!", 100.0, 0.0, total_size, total_size),
-            force=True,
-        )
+        # Clean final text with no progress bar and no button
+        await tracker.edit("✅ Done!", reply_markup={"inline_keyboard": []}, force=True)
     finally:
         reader.close()
 
@@ -174,14 +222,17 @@ async def download_direct(url: str, path: str, tracker: ProgressTracker) -> None
             total = int(res.headers.get("content-length") or "0")
             with open(path, "wb") as f:
                 async for chunk in res.aiter_bytes(chunk_size=512 * 1024):
+                    if tracker.is_cancelled():
+                        raise JobCancelled()
                     if chunk:
                         f.write(chunk)
                         downloaded += len(chunk)
                         elapsed = max(time.monotonic() - start, 0.05)
                         speed = downloaded / elapsed
                         pct = (downloaded / total * 100.0) if total > 0 else 0.0
-                        await tracker._edit(
-                            tracker.render("⬇️ Downloading...", pct, speed, downloaded, total)
+                        await tracker.edit(
+                            tracker.render("⬇️ Downloading...", pct, speed, downloaded, total),
+                            reply_markup=cancel_keyboard(tracker.job_id),
                         )
 
 
@@ -189,6 +240,8 @@ def download_with_ytdlp(url: str, tmp_dir: str, tracker: ProgressTracker) -> str
     import yt_dlp
 
     def hook(d: dict) -> None:
+        if tracker.is_cancelled():
+            raise JobCancelled()
         if d.get("status") == "downloading":
             downloaded = int(d.get("downloaded_bytes") or 0)
             total = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
@@ -206,6 +259,8 @@ def download_with_ytdlp(url: str, tmp_dir: str, tracker: ProgressTracker) -> str
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=True)
+        if tracker.is_cancelled():
+            raise JobCancelled()
         prepared = ydl.prepare_filename(info)
         if os.path.exists(prepared):
             return prepared
@@ -221,24 +276,44 @@ async def handle_url(chat_id: int, url: str) -> None:
         await send_status_msg(chat_id, f"Missing vars: {', '.join(missing)}")
         return
 
+    job_id = uuid.uuid4().hex[:10]
+    ACTIVE_JOBS[job_id] = {"cancelled": False}
     loop = asyncio.get_running_loop()
-    msg_id = await send_status_msg(chat_id, tracker_init := "⬇️ Starting download...\n[□□□□□□□□□□□□] 0.0%")
-    tracker = ProgressTracker(chat_id, msg_id, loop)
+    msg_id = await send_status_msg(
+        chat_id,
+        "⬇️ Starting download...\n[□□□□□□□□□□□□] 0.0%",
+        reply_markup=cancel_keyboard(job_id),
+    )
+    tracker = ProgressTracker(chat_id, msg_id, job_id, loop)
     tmp_dir = tempfile.mkdtemp(prefix="shadow_")
 
     try:
         try:
             file_path = await asyncio.to_thread(download_with_ytdlp, url, tmp_dir, tracker)
+        except JobCancelled:
+            raise
         except Exception:
+            if tracker.is_cancelled():
+                raise JobCancelled()
             file_path = os.path.join(tmp_dir, get_filename(url))
             await download_direct(url, file_path, tracker)
 
+        if tracker.is_cancelled():
+            raise JobCancelled()
+
         size = os.path.getsize(file_path)
-        await tracker._edit(tracker.render("⬆️ Uploading...", 0.0, 0.0, 0, size), force=True)
+        await tracker.edit(
+            tracker.render("⬆️ Uploading...", 0.0, 0.0, 0, size),
+            reply_markup=cancel_keyboard(job_id),
+            force=True,
+        )
         await send_doc_via_bot(chat_id, file_path, tracker)
+    except JobCancelled:
+        await tracker.edit("⛔ Cancelled.", reply_markup={"inline_keyboard": []}, force=True)
     except Exception as e:
-        await tracker._edit(f"❌ Error: {e}", force=True)
+        await tracker.edit(f"❌ Error: {e}", reply_markup={"inline_keyboard": []}, force=True)
     finally:
+        ACTIVE_JOBS.pop(job_id, None)
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
@@ -251,6 +326,35 @@ def root():
 @app.post("/api/index")
 async def webhook(request: Request):
     data = await request.json()
+
+    cb = data.get("callback_query")
+    if cb:
+        cb_id = cb.get("id", "")
+        user_id = (cb.get("from") or {}).get("id")
+        cb_data = (cb.get("data") or "").strip()
+        msg = cb.get("message") or {}
+        chat_id = (msg.get("chat") or {}).get("id")
+        message_id = msg.get("message_id")
+
+        if OWNER_ID and user_id != OWNER_ID:
+            await answer_callback(cb_id, "Not allowed.")
+            return {"ok": True}
+
+        if cb_data.startswith("cancel:"):
+            job_id = cb_data.split(":", 1)[1]
+            if job_id in ACTIVE_JOBS:
+                ACTIVE_JOBS[job_id]["cancelled"] = True
+                await answer_callback(cb_id, "Cancelling...")
+            else:
+                await answer_callback(cb_id, "Already finished or expired.")
+                if chat_id and message_id:
+                    async with httpx.AsyncClient(timeout=10.0) as client:
+                        await client.post(
+                            f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageReplyMarkup",
+                            json={"chat_id": chat_id, "message_id": message_id, "reply_markup": {"inline_keyboard": []}},
+                        )
+        return {"ok": True}
+
     msg = data.get("message") or data.get("edited_message")
     if not msg:
         return {"ok": True}
