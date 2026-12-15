@@ -3,4 +3,4 @@ uvicorn
 pyrofork
 tgcrypto
 httpx
-yt-dlp
+yt-dlp[default]
