@@ -1,4 +1,5 @@
 import asyncio
+import glob
 import os
 import shutil
 import tempfile
@@ -46,7 +47,7 @@ def missing_vars() -> list[str]:
     return missing
 
 
-async def download_file(url: str, path: str) -> None:
+async def download_direct(url: str, path: str) -> None:
     async with httpx.AsyncClient(follow_redirects=True, timeout=180.0) as client:
         async with client.stream("GET", url) as res:
             res.raise_for_status()
@@ -54,6 +55,27 @@ async def download_file(url: str, path: str) -> None:
                 async for chunk in res.aiter_bytes(chunk_size=1024 * 1024):
                     if chunk:
                         f.write(chunk)
+
+
+def download_with_ytdlp(url: str, tmp_dir: str) -> str:
+    import yt_dlp
+
+    out_template = os.path.join(tmp_dir, "%(title).80s.%(ext)s")
+    ydl_opts = {
+        "outtmpl": out_template,
+        "format": "best[ext=mp4]/best",
+        "noplaylist": True,
+        "quiet": True,
+    }
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        prepared = ydl.prepare_filename(info)
+        if os.path.exists(prepared):
+            return prepared
+        files = glob.glob(os.path.join(tmp_dir, "*"))
+        if not files:
+            raise RuntimeError("yt-dlp downloaded no file")
+        return max(files, key=os.path.getsize)
 
 
 async def handle_url(chat_id: int, url: str) -> None:
@@ -64,17 +86,20 @@ async def handle_url(chat_id: int, url: str) -> None:
 
     await send_msg(chat_id, "Downloading...")
     tmp_dir = tempfile.mkdtemp(prefix="shadow_")
-    file_path = os.path.join(tmp_dir, get_filename(url))
 
     try:
-        await download_file(url, file_path)
+        try:
+            file_path = await asyncio.to_thread(download_with_ytdlp, url, tmp_dir)
+        except Exception:
+            file_path = os.path.join(tmp_dir, get_filename(url))
+            await download_direct(url, file_path)
+
         await send_msg(chat_id, "Uploading via user session...")
 
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
+            asyncio.set_event_loop(asyncio.new_event_loop())
 
         from pyrofork import Client
 
@@ -88,7 +113,7 @@ async def handle_url(chat_id: int, url: str) -> None:
             await user.send_document(
                 chat_id=chat_id,
                 document=file_path,
-                caption=get_filename(url),
+                caption=os.path.basename(file_path),
             )
 
         await send_msg(chat_id, "Done!")
@@ -120,13 +145,13 @@ async def webhook(request: Request):
         return {"ok": True}
 
     if text == "/start":
-        await send_msg(chat_id, "Bot ready. Send a direct file link.")
+        await send_msg(chat_id, "Bot ready. Send a link.")
         return {"ok": True}
 
     if text.startswith("http://") or text.startswith("https://"):
         await handle_url(chat_id, text)
         return {"ok": True}
 
-    await send_msg(chat_id, "Send /start or a file URL.")
+    await send_msg(chat_id, "Send /start or a link.")
     return {"ok": True}
     
