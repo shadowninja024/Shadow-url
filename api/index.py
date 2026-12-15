@@ -22,6 +22,7 @@ YTDLP_PROXY = (os.environ.get("YTDLP_PROXY") or "").strip()
 YT_COOKIES = os.environ.get("YT_COOKIES") or ""
 
 BOT_API_LIMIT_BYTES = 50 * 1024 * 1024
+PROGRESS_EDIT_INTERVAL = 2.0
 
 ANY_AVAILABLE_FORMAT = "bv*+ba/b/best"
 FALLBACK_FORMATS = [
@@ -36,12 +37,66 @@ PLAYER_CLIENT_ATTEMPTS = [
     [],
 ]
 
-# Tracks active jobs in warm container memory: job_id -> {"cancelled": bool}
-ACTIVE_JOBS: dict[str, dict[str, bool]] = {}
+# Warm-container state
+ACTIVE_JOBS: dict[str, dict[str, object]] = {}
+SEEN_UPDATES: dict[int, float] = {}
+_SHARED_HTTP: httpx.AsyncClient | None = None
+_USER_CLIENT: Client | None = None
+_USER_CLIENT_LOCK = asyncio.Lock()
 
 
 class JobCancelled(Exception):
     pass
+
+
+async def get_http_client() -> httpx.AsyncClient:
+    global _SHARED_HTTP
+    if _SHARED_HTTP is None or _SHARED_HTTP.is_closed:
+        _SHARED_HTTP = httpx.AsyncClient(
+            timeout=httpx.Timeout(240.0, connect=20.0),
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+    return _SHARED_HTTP
+
+
+async def get_user_client() -> Client:
+    global _USER_CLIENT
+    if not API_ID or not API_HASH or not USER_SESSION_STRING:
+        raise RuntimeError("Missing TELEGRAM_API, TELEGRAM_HASH, or USER_SESSION_STRING for user-session upload.")
+    async with _USER_CLIENT_LOCK:
+        if _USER_CLIENT is None:
+            _USER_CLIENT = Client(
+                name="shadow_shared_user",
+                api_id=API_ID,
+                api_hash=API_HASH,
+                session_string=USER_SESSION_STRING,
+                in_memory=True,
+                no_updates=True,
+            )
+        if not _USER_CLIENT.is_connected:
+            await _USER_CLIENT.start()
+        return _USER_CLIENT
+
+
+def mark_update_seen(update_id: int | None) -> bool:
+    """Returns True if this update_id was already seen recently."""
+    if update_id is None:
+        return False
+    now = time.monotonic()
+    stale = [k for k, ts in SEEN_UPDATES.items() if (now - ts) > 300.0]
+    for k in stale:
+        SEEN_UPDATES.pop(k, None)
+    if update_id in SEEN_UPDATES:
+        return True
+    SEEN_UPDATES[update_id] = now
+    return False
+
+
+def has_active_job_for_url(chat_id: int, url: str) -> bool:
+    for job in ACTIVE_JOBS.values():
+        if not job.get("cancelled") and job.get("chat_id") == chat_id and job.get("url") == url:
+            return True
+    return False
 
 
 def normalize_cookies_text(raw: str) -> str:
@@ -72,6 +127,7 @@ def build_ytdlp_opts(clients: list[str] | None = None, cookie_path: str | None =
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
+        "concurrent_fragment_downloads": 4,
     }
     if cookie_path:
         opts["cookiefile"] = cookie_path
@@ -125,7 +181,7 @@ class ProgressTracker:
         if not BOT_TOKEN or not self.message_id:
             return
         now = time.monotonic()
-        if not force and (now - self.last_edit) < 1.2:
+        if not force and (now - self.last_edit) < PROGRESS_EDIT_INTERVAL:
             return
         if text == self.last_text and reply_markup is None and not force:
             return
@@ -135,8 +191,8 @@ class ProgressTracker:
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                await client.post(f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageText", json=payload)
+            client = await get_http_client()
+            await client.post(f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageText", json=payload, timeout=12.0)
         except Exception:
             pass
 
@@ -144,7 +200,7 @@ class ProgressTracker:
         if self.is_cancelled():
             raise JobCancelled()
         now = time.monotonic()
-        if (now - self.last_edit) < 1.2:
+        if (now - self.last_edit) < PROGRESS_EDIT_INTERVAL:
             return
         text = self.render(stage, pct, speed_bps, done_bytes, total_bytes)
         if text == self.last_text:
@@ -158,7 +214,7 @@ class ProgressTracker:
 
 
 class UploadFileReader:
-    def __init__(self, path: str, on_bytes, check_cancel, chunk_size: int = 256 * 1024):
+    def __init__(self, path: str, on_bytes, check_cancel, chunk_size: int = 512 * 1024):
         self._f = open(path, "rb")
         self._on_bytes = on_bytes
         self._check_cancel = check_cancel
@@ -187,21 +243,22 @@ async def send_status_msg(chat_id: int, text: str, reply_markup: dict | None = N
     payload: dict = {"chat_id": chat_id, "text": text}
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        res = await client.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage", json=payload)
-        data = res.json()
-        return int(((data.get("result") or {}).get("message_id")) or 0)
+    client = await get_http_client()
+    res = await client.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage", json=payload, timeout=15.0)
+    data = res.json()
+    return int(((data.get("result") or {}).get("message_id")) or 0)
 
 
 async def answer_callback(callback_query_id: str, text: str) -> None:
     if not BOT_TOKEN:
         return
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            await client.post(
-                f"https://api.telegram.org/bot{BOT_TOKEN}/answerCallbackQuery",
-                json={"callback_query_id": callback_query_id, "text": text},
-            )
+        client = await get_http_client()
+        await client.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/answerCallbackQuery",
+            json={"callback_query_id": callback_query_id, "text": text},
+            timeout=10.0,
+        )
     except Exception:
         pass
 
@@ -217,12 +274,13 @@ async def send_doc_via_bot(chat_id: int, file_path: str, tracker: ProgressTracke
 
     reader = UploadFileReader(file_path, on_upload_bytes, tracker.is_cancelled)
     try:
-        async with httpx.AsyncClient(timeout=240.0) as client:
-            res = await client.post(
-                f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument",
-                data={"chat_id": str(chat_id), "caption": os.path.basename(file_path)},
-                files={"document": (os.path.basename(file_path), reader)},
-            )
+        client = await get_http_client()
+        res = await client.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument",
+            data={"chat_id": str(chat_id), "caption": os.path.basename(file_path)},
+            files={"document": (os.path.basename(file_path), reader)},
+            timeout=240.0,
+        )
         res.raise_for_status()
         await tracker.edit("✅ Done!", reply_markup={"inline_keyboard": []}, force=True)
     finally:
@@ -232,8 +290,6 @@ async def send_doc_via_bot(chat_id: int, file_path: str, tracker: ProgressTracke
 async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: ProgressTracker) -> None:
     if tracker.is_cancelled():
         raise JobCancelled()
-    if not API_ID or not API_HASH or not USER_SESSION_STRING:
-        raise RuntimeError("Missing TELEGRAM_API, TELEGRAM_HASH, or USER_SESSION_STRING for user-session upload.")
 
     total_size = os.path.getsize(file_path)
     start_time = time.monotonic()
@@ -244,7 +300,7 @@ async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: Progr
         if tracker.is_cancelled():
             raise JobCancelled()
         now = time.monotonic()
-        if (now - last_ui_update) < 1.2 and current < total:
+        if (now - last_ui_update) < PROGRESS_EDIT_INTERVAL and current < total:
             return
         last_ui_update = now
         eff_total = total if total > 0 else total_size
@@ -256,28 +312,20 @@ async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: Progr
             force=True,
         )
 
-    client = Client(
-        name=f"shadow_user_{uuid.uuid4().hex[:8]}",
-        api_id=API_ID,
-        api_hash=API_HASH,
-        session_string=USER_SESSION_STRING,
-        in_memory=True,
-        no_updates=True,
-    )
-    async with client:
-        if tracker.is_cancelled():
-            raise JobCancelled()
-        try:
-            await client.get_chat(chat_id)
-        except Exception:
-            pass
-        await client.send_document(
-            chat_id=chat_id,
-            document=file_path,
-            caption=os.path.basename(file_path),
-            progress=on_progress,
-        )
+    client = await get_user_client()
+    if tracker.is_cancelled():
+        raise JobCancelled()
+    try:
+        await client.get_chat(chat_id)
+    except Exception:
+        pass
 
+    await client.send_document(
+        chat_id=chat_id,
+        document=file_path,
+        caption=os.path.basename(file_path),
+        progress=on_progress,
+    )
     await tracker.edit("✅ Done!", reply_markup={"inline_keyboard": []}, force=True)
 
 
@@ -311,23 +359,23 @@ def missing_vars() -> list[str]:
 async def download_direct(url: str, path: str, tracker: ProgressTracker) -> None:
     start = time.monotonic()
     downloaded = 0
-    async with httpx.AsyncClient(follow_redirects=True, timeout=180.0) as client:
-        async with client.stream("GET", url) as res:
-            res.raise_for_status()
-            total = int(res.headers.get("content-length") or "0")
-            with open(path, "wb") as f:
-                async for chunk in res.aiter_bytes(chunk_size=512 * 1024):
-                    if tracker.is_cancelled():
-                        raise JobCancelled()
-                    if chunk:
-                        f.write(chunk)
-                        downloaded += len(chunk)
-                        speed = downloaded / max(time.monotonic() - start, 0.05)
-                        pct = (downloaded / total * 100.0) if total > 0 else 0.0
-                        await tracker.edit(
-                            tracker.render("⬇️ Downloading...", pct, speed, downloaded, total),
-                            reply_markup=cancel_keyboard(tracker.job_id),
-                        )
+    client = await get_http_client()
+    async with client.stream("GET", url, follow_redirects=True, timeout=180.0) as res:
+        res.raise_for_status()
+        total = int(res.headers.get("content-length") or "0")
+        with open(path, "wb") as f:
+            async for chunk in res.aiter_bytes(chunk_size=1024 * 1024):
+                if tracker.is_cancelled():
+                    raise JobCancelled()
+                if chunk:
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    speed = downloaded / max(time.monotonic() - start, 0.05)
+                    pct = (downloaded / total * 100.0) if total > 0 else 0.0
+                    await tracker.edit(
+                        tracker.render("⬇️ Downloading...", pct, speed, downloaded, total),
+                        reply_markup=cancel_keyboard(tracker.job_id),
+                    )
 
 
 def _pick_any_format(info: dict, allow_merge: bool) -> str | None:
@@ -452,8 +500,12 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
         await send_status_msg(chat_id, f"Missing vars: {', '.join(missing)}")
         return
 
+    if has_active_job_for_url(chat_id, url):
+        await send_status_msg(chat_id, "⏳ Already processing this link.")
+        return
+
     job_id = uuid.uuid4().hex[:10]
-    ACTIVE_JOBS[job_id] = {"cancelled": False}
+    ACTIVE_JOBS[job_id] = {"cancelled": False, "chat_id": chat_id, "url": url}
     loop = asyncio.get_running_loop()
     msg_id = await send_status_msg(
         chat_id,
@@ -500,6 +552,9 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
 
 async def _process_webhook(request: Request):
     data = await request.json()
+    update_id = data.get("update_id")
+    if mark_update_seen(update_id):
+        return {"ok": True}
 
     cb = data.get("callback_query")
     if cb:
@@ -514,7 +569,7 @@ async def _process_webhook(request: Request):
             await answer_callback(cb_id, "Not allowed.")
             return {"ok": True}
 
-        if cb_data.startswith("cancel:"):
+                if cb_data.startswith("cancel:"):
             job_id = cb_data.split(":", 1)[1]
             if job_id in ACTIVE_JOBS:
                 ACTIVE_JOBS[job_id]["cancelled"] = True
@@ -522,11 +577,12 @@ async def _process_webhook(request: Request):
             else:
                 await answer_callback(cb_id, "Already finished or expired.")
                 if chat_id and message_id:
-                    async with httpx.AsyncClient(timeout=10.0) as client:
-                        await client.post(
-                            f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageReplyMarkup",
-                            json={"chat_id": chat_id, "message_id": message_id, "reply_markup": {"inline_keyboard": []}},
-                        )
+                    client = await get_http_client()
+                    await client.post(
+                        f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageReplyMarkup",
+                        json={"chat_id": chat_id, "message_id": message_id, "reply_markup": {"inline_keyboard": []}},
+                        timeout=10.0,
+                    )
         return {"ok": True}
 
     msg = data.get("message") or data.get("edited_message")
@@ -570,4 +626,5 @@ async def catch_all(full_path: str, request: Request):
     if request.method == "POST":
         return await _process_webhook(request)
     return {"working": True, "path": full_path, "missing_vars": missing_vars()}
+    
     
