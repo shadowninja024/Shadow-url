@@ -20,7 +20,20 @@ OWNER_ID = int((os.environ.get("OWNER_ID") or "0").strip() or "0")
 YTDLP_PROXY = (os.environ.get("YTDLP_PROXY") or "").strip()
 YT_COOKIES = os.environ.get("YT_COOKIES") or ""
 
-DEFAULT_MAX_1080P_FORMAT = "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
+DEFAULT_MAX_1080P_FORMAT = (
+    "best[height<=1080][ext=mp4]/"
+    "best[height<=1080]/"
+    "bestvideo[height<=1080]+bestaudio/"
+    "best[ext=mp4]/"
+    "best"
+)
+
+FALLBACK_FORMATS = [
+    "best[height<=1080]/best",
+    "bestvideo[height<=1080]/bestvideo/bestaudio/best",
+    "best",
+]
+
 PLAYER_CLIENT_ATTEMPTS = [
     ["web_safari", "mweb"],
     ["default", "mweb"],
@@ -299,36 +312,32 @@ def _run_ytdlp_once(
 def download_with_ytdlp(url: str, tmp_dir: str, tracker: ProgressTracker, format_spec: str) -> str:
     cookie_path = write_cookies_file(tmp_dir)
     last_err: Exception | None = None
+    format_candidates = [format_spec] + [f for f in FALLBACK_FORMATS if f != format_spec]
+
     for clients in PLAYER_CLIENT_ATTEMPTS:
         if tracker.is_cancelled():
             raise JobCancelled()
-        try:
-            return _run_ytdlp_once(
-                url,
-                tmp_dir,
-                tracker,
-                format_spec,
-                clients=clients,
-                cookie_path=cookie_path,
-            )
-        except JobCancelled:
-            raise
-        except Exception as e:
-            last_err = e
-            if "Requested format is not available" in str(e):
-                try:
-                    return _run_ytdlp_once(
-                        url,
-                        tmp_dir,
-                        tracker,
-                        "best",
-                        clients=clients,
-                        cookie_path=cookie_path,
-                    )
-                except JobCancelled:
-                    raise
-                except Exception as fallback_err:
-                    last_err = fallback_err
+        for fmt in format_candidates:
+            if tracker.is_cancelled():
+                raise JobCancelled()
+            try:
+                return _run_ytdlp_once(
+                    url,
+                    tmp_dir,
+                    tracker,
+                    fmt,
+                    clients=clients,
+                    cookie_path=cookie_path,
+                )
+            except JobCancelled:
+                raise
+            except Exception as e:
+                last_err = e
+                err_str = str(e)
+                if "Requested format is not available" in err_str:
+                    continue
+                break
+
     if last_err:
         raise last_err
     raise RuntimeError("Download failed")
@@ -353,108 +362,5 @@ async def handle_url(chat_id: int, url: str, format_spec: str = DEFAULT_MAX_1080
 
     try:
         try:
-            file_path = await asyncio.to_thread(download_with_ytdlp, url, tmp_dir, tracker, format_spec)
-        except JobCancelled:
-            raise
-        except Exception as e:
-            if tracker.is_cancelled():
-                raise JobCancelled()
-            path_ext = os.path.splitext(urlparse(url).path or "")[1].lower()
-            if path_ext and path_ext not in {".html", ".htm", ".php", ".asp", ".aspx"}:
-                file_path = os.path.join(tmp_dir, get_filename(url))
-                await download_direct(url, file_path, tracker)
-            else:
-                raise e
-
-        if tracker.is_cancelled():
-            raise JobCancelled()
-
-        size = os.path.getsize(file_path)
-        await tracker.edit(
-            tracker.render("⬆️ Uploading...", 0.0, 0.0, 0, size),
-            reply_markup=cancel_keyboard(job_id),
-            force=True,
-        )
-        await send_doc_via_bot(chat_id, file_path, tracker)
-    except JobCancelled:
-        await tracker.edit("⛔ Cancelled.", reply_markup={"inline_keyboard": []}, force=True)
-    except Exception as e:
-        await tracker.edit(f"❌ Error: {e}", reply_markup={"inline_keyboard": []}, force=True)
-    finally:
-        ACTIVE_JOBS.pop(job_id, None)
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-
-
-async def _process_webhook(request: Request):
-    data = await request.json()
-
-    cb = data.get("callback_query")
-    if cb:
-        cb_id = cb.get("id", "")
-        user_id = (cb.get("from") or {}).get("id")
-        cb_data = (cb.get("data") or "").strip()
-        msg = cb.get("message") or {}
-        chat_id = (msg.get("chat") or {}).get("id")
-        message_id = msg.get("message_id")
-
-        if OWNER_ID and user_id != OWNER_ID:
-            await answer_callback(cb_id, "Not allowed.")
-            return {"ok": True}
-
-        if cb_data.startswith("cancel:"):
-            job_id = cb_data.split(":", 1)[1]
-            if job_id in ACTIVE_JOBS:
-                ACTIVE_JOBS[job_id]["cancelled"] = True
-                await answer_callback(cb_id, "Cancelling...")
-            else:
-                await answer_callback(cb_id, "Already finished or expired.")
-                if chat_id and message_id:
-                    async with httpx.AsyncClient(timeout=10.0) as client:
-                        await client.post(
-                            f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageReplyMarkup",
-                            json={"chat_id": chat_id, "message_id": message_id, "reply_markup": {"inline_keyboard": []}},
-                        )
-        return {"ok": True}
-
-    msg = data.get("message") or data.get("edited_message")
-    if not msg:
-        return {"ok": True}
-
-    chat_id = msg["chat"]["id"]
-    user_id = (msg.get("from") or {}).get("id")
-    text = (msg.get("text") or "").strip()
-
-    if OWNER_ID and user_id != OWNER_ID:
-        await send_status_msg(chat_id, "Not allowed.")
-        return {"ok": True}
-
-    if text == "/start":
-        await send_status_msg(chat_id, "Bot ready. Send a link.")
-        return {"ok": True}
-
-    if text.startswith("http://") or text.startswith("https://"):
-        await handle_url(chat_id, text, format_spec=DEFAULT_MAX_1080P_FORMAT)
-        return {"ok": True}
-
-    await send_status_msg(chat_id, "Send /start or a link.")
-    return {"ok": True}
-
-
-@app.get("/")
-@app.get("/api/index")
-def root():
-    return {"working": True, "missing_vars": missing_vars()}
-
-
-@app.post("/")
-@app.post("/api/index")
-async def webhook(request: Request):
-    return await _process_webhook(request)
-
-
-@app.api_route("/{full_path:path}", methods=["GET", "POST"])
-async def catch_all(full_path: str, request: Request):
-    if request.method == "POST":
-        return await _process_webhook(request)
-    return {"working": True, "path": full_path, "missing_vars": missing_vars()}
-    
+            file_path = await asyncio.to_thread(download_with_yt
+                                                
