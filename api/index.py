@@ -17,8 +17,16 @@ API_HASH = (os.environ.get("TELEGRAM_HASH") or "").strip()
 BOT_TOKEN = (os.environ.get("BOT_TOKEN") or "").strip()
 USER_SESSION_STRING = (os.environ.get("USER_SESSION_STRING") or "").strip()
 OWNER_ID = int((os.environ.get("OWNER_ID") or "0").strip() or "0")
+YTDLP_PROXY = (os.environ.get("YTDLP_PROXY") or "").strip()
 
 DEFAULT_MAX_1080P_FORMAT = "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
+PLAYER_CLIENT_ATTEMPTS = [
+    ["tv_embedded", "web_safari"],
+    ["mweb", "default"],
+    ["web"],
+]
+
+# Tracks active jobs in warm container memory: job_id -> {"cancelled": bool}
 ACTIVE_JOBS: dict[str, dict[str, bool]] = {}
 
 
@@ -26,12 +34,17 @@ class JobCancelled(Exception):
     pass
 
 
-def build_ytdlp_base_opts() -> dict:
-    return {
+def build_ytdlp_opts(clients: list[str] | None = None) -> dict:
+    opts: dict = {
         "noplaylist": True,
         "quiet": True,
-        "extractor_args": {"youtube": {"player_client": ["mweb", "default"]}},
+        "no_warnings": True,
     }
+    if clients:
+        opts["extractor_args"] = {"youtube": {"player_client": clients}}
+    if YTDLP_PROXY:
+        opts["proxy"] = YTDLP_PROXY
+    return opts
 
 
 def fmt_bytes(num: float) -> str:
@@ -222,7 +235,13 @@ async def download_direct(url: str, path: str, tracker: ProgressTracker) -> None
                         )
 
 
-def _run_ytdlp_once(url: str, tmp_dir: str, tracker: ProgressTracker, format_spec: str) -> str:
+def _run_ytdlp_once(
+    url: str,
+    tmp_dir: str,
+    tracker: ProgressTracker,
+    format_spec: str,
+    clients: list[str] | None = None,
+) -> str:
     import yt_dlp
 
     def hook(d: dict) -> None:
@@ -235,7 +254,7 @@ def _run_ytdlp_once(url: str, tmp_dir: str, tracker: ProgressTracker, format_spe
             pct = (downloaded / total * 100.0) if total > 0 else 0.0
             tracker.update_from_thread("⬇️ Downloading...", pct, speed, downloaded, total)
 
-    ydl_opts = build_ytdlp_base_opts()
+    ydl_opts = build_ytdlp_opts(clients)
     ydl_opts.update({
         "outtmpl": os.path.join(tmp_dir, "%(title).80s.%(ext)s"),
         "format": format_spec,
@@ -255,14 +274,26 @@ def _run_ytdlp_once(url: str, tmp_dir: str, tracker: ProgressTracker, format_spe
 
 
 def download_with_ytdlp(url: str, tmp_dir: str, tracker: ProgressTracker, format_spec: str) -> str:
-    try:
-        return _run_ytdlp_once(url, tmp_dir, tracker, format_spec)
-    except JobCancelled:
-        raise
-    except Exception as e:
-        if format_spec != "best" and "Requested format is not available" in str(e):
-            return _run_ytdlp_once(url, tmp_dir, tracker, "best")
-        raise
+    last_err: Exception | None = None
+    for clients in PLAYER_CLIENT_ATTEMPTS:
+        if tracker.is_cancelled():
+            raise JobCancelled()
+        try:
+            return _run_ytdlp_once(url, tmp_dir, tracker, format_spec, clients=clients)
+        except JobCancelled:
+            raise
+        except Exception as e:
+            last_err = e
+            if "Requested format is not available" in str(e):
+                try:
+                    return _run_ytdlp_once(url, tmp_dir, tracker, "best", clients=clients)
+                except JobCancelled:
+                    raise
+                except Exception as fallback_err:
+                    last_err = fallback_err
+    if last_err:
+        raise last_err
+    raise RuntimeError("Download failed")
 
 
 async def handle_url(chat_id: int, url: str, format_spec: str = DEFAULT_MAX_1080P_FORMAT) -> None:
