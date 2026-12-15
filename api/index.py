@@ -869,8 +869,23 @@ def missing_vars() -> list[str]:
     return missing
 
 
-LARGE_FILE_THRESHOLD_BYTES = 400 * 1024 * 1024
-LARGE_CHUNK_BYTES = 300 * 1024 * 1024
+LARGE_FILE_THRESHOLD_BYTES = 120 * 1024 * 1024
+LARGE_CHUNK_BYTES = 120 * 1024 * 1024
+
+
+def _cleanup_stale_temp_dirs(keep_prefix: str = "") -> None:
+    base_tmp = tempfile.gettempdir()
+    try:
+        for entry in os.listdir(base_tmp):
+            if not entry.startswith("shadow_"):
+                continue
+            if keep_prefix and entry.startswith(keep_prefix):
+                continue
+            full = os.path.join(base_tmp, entry)
+            if os.path.isdir(full):
+                shutil.rmtree(full, ignore_errors=True)
+    except Exception:
+        pass
 
 
 async def _probe_remote_file(url: str, headers: dict[str, str]) -> tuple[int, bool]:
@@ -1052,6 +1067,7 @@ async def handle_large_direct_url(chat_id: int, url: str, total_bytes: int, head
         reply_markup=cancel_keyboard(job_id),
     )
     tracker = ProgressTracker(chat_id, msg_id, job_id, loop)
+    _cleanup_stale_temp_dirs()
     tmp_dir = tempfile.mkdtemp(prefix="shadow_large_")
     try:
         sent_parts = await _run_chunked_large_download(
@@ -1673,6 +1689,7 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
         reply_markup=cancel_keyboard(job_id),
     )
     tracker = ProgressTracker(chat_id, msg_id, job_id, loop)
+    _cleanup_stale_temp_dirs()
     tmp_dir = tempfile.mkdtemp(prefix="shadow_bunkr_")
 
     try:
