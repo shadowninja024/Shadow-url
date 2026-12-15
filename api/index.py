@@ -1180,192 +1180,269 @@ async def handle_unzip_url(chat_id: int, url: str) -> None:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+from pathlib import PurePosixPath
+from urllib.parse import urljoin, urlunparse
+from bs4 import BeautifulSoup
+
+from pathlib import PurePosixPath
+from urllib.parse import urlparse, urljoin, urlunparse
+
+
+BUNKR_SIGN_API = "https://glb-apisign.cdn.cr/sign"
+BUNKR_DOWNLOAD_API = "https://dl.bunkr.cr/api/_001_v2"
+BUNKR_DOWNLOAD_REFERER = "https://dl.bunkrr.cr/"
+BUNKR_FALLBACK_DOMAIN = "bunkr.cr"
+
+DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:136.0) "
+        "Gecko/20100101 Firefox/136.0"
+    ),
+}
+
+_JS_VARS_RE = re.compile(r'var\s+(\w+)\s*=\s*(".*?"|\'.*?\'|[^;]+);', re.DOTALL)
+_UNICODE_ESC_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def unescape_js_path(value: str) -> str:
+    value = _UNICODE_ESC_RE.sub(
+        lambda m: chr(int(m.group(1), 16)),
+        value,
+    )
+    return value.replace("\\/", "/").replace("\\\\", "\\")
+
+
+def extract_page_vars(soup: BeautifulSoup | None) -> dict[str, str]:
+    if soup is None:
+        return {}
+    for script in soup.find_all("script"):
+        text = script.string or script.get_text() or ""
+        if "var jsCDN" in text:
+            matches = _JS_VARS_RE.findall(text)
+            return {k: unescape_js_path(v).strip("'\"") for k, v in matches}
+    return {}
+
+
+def extract_file_id(soup: BeautifulSoup | None) -> str | None:
+    if soup is None:
+        return None
+    script = soup.find("script")
+    if not script:
+        return None
+    file_id = script.get("data-file-id")
+    return str(file_id).strip() if file_id else None
+
+
+def decrypt_cf_email(cf_email_hex: str) -> str:
+    raw = bytes.fromhex(cf_email_hex.strip())
+    if len(raw) < 2:
+        return ""
+    key = raw[0]
+    return bytes(b ^ key for b in raw[1:]).decode("utf-8", errors="replace")
+
+
+def get_item_filename(soup: BeautifulSoup | None, fallback_url: str) -> str:
+    if soup is not None:
+        container = soup.find(
+            "h1",
+            {"class": "text-subs font-semibold text-base sm:text-lg truncate"},
+        )
+        if container is not None:
+            for cf_tag in container.find_all(class_="__cf_email__"):
+                cf_hex = str(cf_tag.get("data-cfemail") or "")
+                if cf_hex:
+                    cf_tag.replace_with(decrypt_cf_email(cf_hex))
+            name = container.get_text().strip()
+            if name:
+                try:
+                    name = name.encode("latin1").decode("utf-8")
+                except (UnicodeEncodeError, UnicodeDecodeError):
+                    pass
+                cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip()
+                if cleaned:
+                    return cleaned
+
+    path_name = PurePosixPath(urlparse(fallback_url).path).name
+    return path_name or "bunkr_media.mp4"
+
+
+async def _request_json(
+    client: httpx.AsyncClient,
+    method: str,
+    api_url: str,
+    *,
+    json_body: dict | None = None,
+    params: dict | None = None,
+    retries: int = 3,
+    base_delay: float = 1.5,
+) -> dict | None:
+    headers = {"Accept-Encoding": "gzip, deflate"} if method.upper() == "POST" else None
+    for attempt in range(1, retries + 1):
+        try:
+            resp = await client.request(
+                method,
+                api_url,
+                json=json_body,
+                params=params,
+                headers=headers,
+                follow_redirects=True,
+                timeout=15.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return data if isinstance(data, dict) else None
+        except Exception:
+            if attempt < retries:
+                await asyncio.sleep(base_delay * (2 ** (attempt - 1)))
+    return None
+
+
+async def get_download_response(client: httpx.AsyncClient, file_id: str) -> str | None:
+    data = await _request_json(
+        client,
+        "POST",
+        BUNKR_DOWNLOAD_API,
+        json_body={"id": file_id},
+    )
+    if not data:
+        return None
+    base_url = str(data.get("mediafiles") or "").strip()
+    path = str(data.get("path") or "").strip()
+    if not base_url or not path:
+        return None
+    parsed = urlparse(base_url)
+    return urlunparse(parsed._replace(path=path))
+
+
+async def get_api_response(
+    client: httpx.AsyncClient,
+    item_url: str,
+    soup: BeautifulSoup | None,
+) -> str | None:
+    """Resolve and sign a Bunkr media URL via jsCDN / DOWNLOAD_API + BUNKR_SIGN_API."""
+    page_vars = extract_page_vars(soup)
+    cdn_url = page_vars.get("jsCDN")
+
+    file_id = extract_file_id(soup) if not page_vars else None
+    unsigned_url = await get_download_response(client, file_id) if file_id else None
+
+    if not cdn_url and not unsigned_url:
+        return None
+
+    media_slug = PurePosixPath(urlparse(unsigned_url or item_url).path).name
+    media_path = urlparse(cdn_url).path if cdn_url else f"/storage/media/{media_slug}"
+
+    sign_data = await _request_json(
+        client,
+        "GET",
+        BUNKR_SIGN_API,
+        params={"path": media_path},
+    )
+    base_url = cdn_url or unsigned_url
+    if sign_data:
+        token = sign_data.get("token")
+        expires_at = sign_data.get("ex")
+        if token and expires_at and base_url:
+            return f"{base_url}?token={token}&ex={expires_at}"
+
+    return cdn_url or unsigned_url
+
+
+async def fetch_bunkr_soup(
+    client: httpx.AsyncClient,
+    url: str,
+    referer: str | None = None,
+) -> tuple[BeautifulSoup | None, str]:
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}/" if parsed.scheme and parsed.netloc else ""
+    headers = {
+        **DEFAULT_HEADERS,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Referer": referer or origin,
+    }
+    target = url
+    tried_fallback = False
+
+    for attempt in range(3):
+        try:
+            resp = await client.get(target, headers=headers, follow_redirects=True, timeout=30.0)
+            if resp.status_code == 403 and not tried_fallback and parsed.netloc:
+                tried_fallback = True
+                target = target.replace(parsed.netloc, BUNKR_FALLBACK_DOMAIN, 1)
+                continue
+            resp.raise_for_status()
+            return BeautifulSoup(resp.content, "html.parser"), target
+        except Exception:
+            if attempt < 2:
+                await asyncio.sleep(1.5 * (attempt + 1))
+    return None, target
+
+
+def extract_album_item_pages(soup: BeautifulSoup | None, album_url: str) -> list[str]:
+    if soup is None:
+        return []
+    parsed = urlparse(album_url)
+    host = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else album_url
+    pages: list[str] = []
+    seen: set[str] = set()
+
+    anchors = soup.find_all(
+        "a",
+        {"class": "after:absolute after:z-10 after:inset-0", "href": True},
+    )
+    for tag in anchors:
+        full = urljoin(host, str(tag["href"])).split("#", 1)[0]
+        if full and full not in seen:
+            seen.add(full)
+            pages.append(full)
+
+    if not pages:
+        for tag in soup.find_all("a", href=True):
+            full = urljoin(album_url, str(tag["href"])).split("#", 1)[0]
+            if "/f/" in full and full not in seen:
+                seen.add(full)
+                pages.append(full)
+
+    return pages
+
+
+async def resolve_bunkr_url(url: str) -> list[dict[str, str]]:
+    """Return [{"download_link": ..., "filename": ..., "referer": ...}, ...]."""
+    async with httpx.AsyncClient() as client:
+        soup, resolved_url = await fetch_bunkr_soup(client, url)
+        if soup is None:
+            return []
+
+        items: list[dict[str, str]] = []
+        if "/a/" in (urlparse(resolved_url).path or "").lower():
+            for item_page in extract_album_item_pages(soup, resolved_url):
+                isoup, r_item = await fetch_bunkr_soup(client, item_page, referer=resolved_url)
+                if isoup is None:
+                    continue
+                link = await get_api_response(client, r_item, isoup)
+                if link:
+                    items.append({
+                        "download_link": link,
+                        "filename": get_item_filename(isoup, link),
+                        "referer": r_item,
+                    })
+        else:
+            link = await get_api_response(client, resolved_url, soup)
+            if link:
+                items.append({
+                    "download_link": link,
+                    "filename": get_item_filename(soup, link),
+                    "referer": resolved_url,
+                })
+        return items
+
+
 def _is_bunkr_url(url: str) -> bool:
     try:
         host = (urlparse(url).netloc or "").lower()
         return "bunkr" in host
     except Exception:
         return False
-
-
-def _is_bunkr_album_url(url: str) -> bool:
-    path = (urlparse(url).path or "").lower()
-    return "/a/" in path
-
-
-def _is_thumb_or_image_url(url_str: str) -> bool:
-    low = (url_str or "").lower()
-    ext = os.path.splitext(urlparse(low).path or "")[1]
-    if ext in {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg"}:
-        return True
-    if any(tok in low for tok in ("thumb", "/thumbs/", "_thumb", "-thumb", "avatar", "poster", "/i/")):
-        return True
-    return False
-
-
-async def _download_with_referer(url: str, path: str, referer_url: str, tracker: ProgressTracker) -> None:
-    start = time.monotonic()
-    downloaded = 0
-    parsed = urlparse(url)
-    origin = f"{parsed.scheme}://{parsed.netloc}/" if parsed.scheme and parsed.netloc else ""
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/131.0.0.0 Safari/537.36"
-        ),
-        "Accept": "*/*",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Referer": referer_url or origin,
-    }
-    if origin:
-        headers["Origin"] = origin.rstrip("/")
-
-    client = await get_http_client()
-    async with client.stream("GET", url, headers=headers, follow_redirects=True, timeout=180.0) as res:
-        res.raise_for_status()
-        total = int(res.headers.get("content-length") or "0")
-        with open(path, "wb") as f:
-            async for chunk in res.aiter_bytes(chunk_size=1024 * 1024):
-                if tracker.is_cancelled():
-                    raise JobCancelled()
-                if chunk:
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    speed = downloaded / max(time.monotonic() - start, 0.05)
-                    pct = (downloaded / total * 100.0) if total > 0 else 0.0
-                    await tracker.edit(
-                        tracker.render("⬇️ Downloading Bunkr...", pct, speed, downloaded, total),
-                        reply_markup=cancel_keyboard(tracker.job_id),
-                    )
-
-
-def _extract_bunkr_item_pages(album_url: str, html_text: str) -> list[str]:
-    """Mirrors `extract_all_album_item_pages`: extracts /f/ item page URLs from an album page."""
-    from urllib.parse import urljoin
-    pages: list[str] = []
-    seen: set[str] = set()
-    try:
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(html_text, "html.parser")
-        for a in soup.find_all("a", href=True):
-            full_href = urljoin(album_url, str(a["href"])).split("#", 1)[0]
-            if "/f/" in full_href and full_href not in seen:
-                seen.add(full_href)
-                pages.append(full_href)
-    except Exception:
-        pass
-    for m in re.findall(r"""https?://[^\s"'<>]+/f/[^\s"'<>]+""", html_text):
-        clean = m.replace("&amp;", "&").split("#", 1)[0]
-        if clean not in seen:
-            seen.add(clean)
-            pages.append(clean)
-    return pages
-
-
-def _extract_bunkr_download_links(page_url: str, html_text: str) -> list[str]:
-    """Extracts direct video/download links from a single Bunkr item page."""
-    from urllib.parse import urljoin
-    candidates: list[str] = []
-    seen: set[str] = set()
-    primary_exts = VIDEO_EXTS | AUDIO_EXTS | {".zip", ".rar", ".7z", ".pdf", ".m3u8", ".mpd"}
-
-    def add_link(raw: str, force_media: bool = False) -> None:
-        if not raw:
-            return
-        clean = raw.strip().strip("\"'").replace("&amp;", "&").replace("\\/", "/")
-        if clean.startswith("//"):
-            clean = "https:" + clean
-        full = urljoin(page_url, clean)
-        parsed = urlparse(full)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            return
-        if full in seen:
-            return
-        ext = os.path.splitext(parsed.path or "")[1].lower()
-        low = full.lower()
-        if _is_thumb_or_image_url(full) and not force_media:
-            return
-        if force_media or ext in primary_exts or "/d/" in low or "get.bunkr" in low:
-            seen.add(full)
-            candidates.append(full)
-
-    try:
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(html_text, "html.parser")
-        for tag in soup.find_all(["video", "source"]):
-            for attr in ("src", "data-src"):
-                val = tag.get(attr)
-                if val:
-                    add_link(str(val), force_media=True)
-        for tag in soup.find_all(["a", "source", "video"]):
-            for attr in ("href", "src", "data-src", "data-download"):
-                val = tag.get(attr)
-                if val:
-                    add_link(str(val), force_media=False)
-    except Exception:
-        pass
-
-    for m in re.findall(r"""https?://[^\s"'<>]+""", html_text):
-        add_link(m, force_media=False)
-
-    return candidates
-
-
-async def _resolve_bunkr_targets(url: str) -> list[tuple[str, str]]:
-    """
-    Mirrors downloader.py's album vs single-item resolution:
-    returns list of `(media_url, referer_page_url)`.
-    """
-    parsed = urlparse(url)
-    origin = f"{parsed.scheme}://{parsed.netloc}/" if parsed.scheme and parsed.netloc else ""
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/131.0.0.0 Safari/537.36"
-        ),
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9",
-    }
-    if origin:
-        headers["Referer"] = origin
-
-    client = await get_http_client()
-    res = await client.get(url, headers=headers, follow_redirects=True, timeout=30.0)
-    res.raise_for_status()
-    content_type = (res.headers.get("content-type") or "").lower()
-    if "text/html" not in content_type and len(res.content or b"") > 0:
-        return [(url, origin or url)]
-
-    html_text = res.text or ""
-    resolved: list[tuple[str, str]] = []
-    seen_urls: set[str] = set()
-
-    if _is_bunkr_album_url(url):
-        item_pages = _extract_bunkr_item_pages(url, html_text)
-        for fpage in item_pages[:25]:
-            try:
-                fres = await client.get(
-                    fpage,
-                    headers={**headers, "Referer": url},
-                    follow_redirects=True,
-                    timeout=25.0,
-                )
-                fres.raise_for_status()
-                for cand in _extract_bunkr_download_links(fpage, fres.text or ""):
-                    if cand not in seen_urls:
-                        seen_urls.add(cand)
-                        resolved.append((cand, fpage))
-            except Exception:
-                continue
-    else:
-        for cand in _extract_bunkr_download_links(url, html_text):
-            if cand not in seen_urls:
-                seen_urls.add(cand)
-                resolved.append((cand, url))
-
-    return resolved
 
 
 async def handle_bunkr_url(chat_id: int, url: str) -> None:
@@ -1390,28 +1467,59 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
     tmp_dir = tempfile.mkdtemp(prefix="shadow_bunkr_")
 
     try:
-        targets = await _resolve_bunkr_targets(url)
+        items = await resolve_bunkr_url(url)
         if tracker.is_cancelled():
             raise JobCancelled()
-        if not targets:
+        if not items:
             raise RuntimeError(
-                "No direct video/download URL found in HTML. Paste `src/crawlers/crawler_utils.py` "
-                "and `src/downloaders/album_downloader.py` from Lysagxra/BunkrDownloader so we can port `get_download_info`."
+                "Could not resolve a Bunkr download link (no jsCDN/file_id found or signing API returned empty)."
             )
 
-        total_items = len(targets)
-        await tracker.edit(f"📦 Found {total_items} Bunkr item(s). Starting...", reply_markup=cancel_keyboard(job_id), force=True)
+        total_items = len(items)
+        await tracker.edit(
+            f"📦 Resolved {total_items} Bunkr item(s). Starting...",
+            reply_markup=cancel_keyboard(job_id),
+            force=True,
+        )
 
         sent_count = 0
-        for idx, (media_url, ref_url) in enumerate(targets, start=1):
+        for idx, item in enumerate(items, start=1):
             if tracker.is_cancelled():
                 raise JobCancelled()
-            raw_name = get_filename(media_url) or f"bunkr_{idx}.mp4"
+            media_url = item["download_link"]
+            ref_url = item["referer"]
+            raw_name = item["filename"] or get_filename(media_url) or f"bunkr_{idx}.mp4"
             if "." not in os.path.basename(raw_name):
-                raw_name = f"bunkr_{idx}.mp4"
+                raw_name = f"{raw_name}.mp4"
             out_path = os.path.join(tmp_dir, f"{idx:02d}_{raw_name}")
             try:
-                await _download_with_referer(media_url, out_path, ref_url, tracker)
+                start_dl = time.monotonic()
+                downloaded = 0
+                dl_headers = {
+                    **DEFAULT_HEADERS,
+                    "Accept": "*/*",
+                    "Accept-Language": "en-US,en;q=0.9",
+                    "Connection": "keep-alive",
+                    "Referer": ref_url or BUNKR_DOWNLOAD_REFERER,
+                }
+                client = await get_http_client()
+                async with client.stream("GET", media_url, headers=dl_headers, follow_redirects=True, timeout=180.0) as res:
+                    res.raise_for_status()
+                    total_bytes = int(res.headers.get("content-length") or "0")
+                    with open(out_path, "wb") as f_out:
+                        async for chunk in res.aiter_bytes(chunk_size=1024 * 1024):
+                            if tracker.is_cancelled():
+                                raise JobCancelled()
+                            if chunk:
+                                f_out.write(chunk)
+                                downloaded += len(chunk)
+                                speed = downloaded / max(time.monotonic() - start_dl, 0.05)
+                                pct = (downloaded / total_bytes * 100.0) if total_bytes > 0 else 0.0
+                                await tracker.edit(
+                                    tracker.render("⬇️ Downloading Bunkr...", pct, speed, downloaded, total_bytes),
+                                    reply_markup=cancel_keyboard(job_id),
+                                )
+
                 if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
                     continue
                 fsize = os.path.getsize(out_path)
@@ -1438,7 +1546,11 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
         if sent_count == 0:
             raise RuntimeError("Could not download or send any files from the Bunkr URL.")
 
-        await tracker.edit(f"✅ Sent {sent_count}/{total_items} file(s) from Bunkr!", reply_markup={"inline_keyboard": []}, force=True)
+        await tracker.edit(
+            f"✅ Sent {sent_count}/{total_items} file(s) from Bunkr!",
+            reply_markup={"inline_keyboard": []},
+            force=True,
+        )
     except JobCancelled:
         await tracker.edit("⛔ Cancelled.", reply_markup={"inline_keyboard": []}, force=True)
     except Exception as e:
