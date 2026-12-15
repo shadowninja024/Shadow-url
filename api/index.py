@@ -274,42 +274,129 @@ def _friendly_title(file_path: str, url: str = "") -> str:
 
 
 def _probe_video_meta(file_path: str) -> tuple[int, int, int]:
-    """Returns (duration_sec, width, height) using ffprobe if available."""
+    """Returns (duration_sec, width, height) using ffprobe or OpenCV (cv2) if available."""
     ffprobe_bin = shutil.which("ffprobe")
-    if not ffprobe_bin:
-        return 0, 0, 0
+    if ffprobe_bin:
+        try:
+            import subprocess, json
+            res = subprocess.run(
+                [
+                    ffprobe_bin,
+                    "-v", "quiet",
+                    "-print_format", "json",
+                    "-show_format",
+                    "-show_streams",
+                    file_path,
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=15,
+            )
+            if res.returncode == 0 and res.stdout:
+                data = json.loads(res.stdout)
+                dur = int(float(((data.get("format") or {}).get("duration")) or 0))
+                w = 0
+                h = 0
+                for st in (data.get("streams") or []):
+                    if st.get("codec_type") == "video":
+                        w = int(st.get("width") or 0)
+                        h = int(st.get("height") or 0)
+                        if dur <= 0 and st.get("duration"):
+                            dur = int(float(st["duration"]))
+                        break
+                if dur > 0 or w > 0 or h > 0:
+                    return max(dur, 0), max(w, 0), max(h, 0)
+        except Exception:
+            pass
+
     try:
-        import subprocess, json
-        res = subprocess.run(
-            [
-                ffprobe_bin,
-                "-v", "quiet",
-                "-print_format", "json",
-                "-show_format",
-                "-show_streams",
-                file_path,
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=15,
-        )
-        if res.returncode != 0 or not res.stdout:
-            return 0, 0, 0
-        data = json.loads(res.stdout)
-        dur = int(float(((data.get("format") or {}).get("duration")) or 0))
-        w = 0
-        h = 0
-        for st in (data.get("streams") or []):
-            if st.get("codec_type") == "video":
-                w = int(st.get("width") or 0)
-                h = int(st.get("height") or 0)
-                if dur <= 0 and st.get("duration"):
-                    dur = int(float(st["duration"]))
-                break
-        return max(dur, 0), max(w, 0), max(h, 0)
+        import cv2
+        cap = cv2.VideoCapture(file_path)
+        if cap.isOpened():
+            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+            frames = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+            dur = int(frames / fps) if (fps > 0 and frames > 0) else 0
+            cap.release()
+            return max(dur, 0), max(w, 0), max(h, 0)
     except Exception:
-        return 0, 0, 0
+        pass
+
+    return 0, 0, 0
+
+
+def _extract_frame_via_opencv(file_path: str, thumb_path: str, probe_dur: int) -> bool:
+    """Extracts a non-black video frame using OpenCV (cv2) without requiring ffmpeg CLI."""
+    try:
+        import cv2
+        cap = cv2.VideoCapture(file_path)
+        if not cap.isOpened():
+            return False
+
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
+        if fps <= 1.0 or fps > 120.0:
+            fps = 24.0
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        est_sec = probe_dur if probe_dur > 0 else (int(total_frames / fps) if total_frames > 0 else 10)
+
+        target_secs = [1, 3, 5]
+        if est_sec > 10:
+            target_secs.append(max(2, est_sec // 5))
+
+        best_frame = None
+        best_luma = -1.0
+
+        for sec in target_secs:
+            frame_idx = int(sec * fps)
+            if total_frames > 0 and frame_idx >= total_frames:
+                frame_idx = max(0, total_frames // 2)
+            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+            ok, frame = cap.read()
+            if not ok or frame is None or getattr(frame, "size", 0) == 0:
+                continue
+
+            # Compute brightness / contrast so we skip near-black frames if possible
+            try:
+                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                mean_luma = float(gray.mean())
+            except Exception:
+                mean_luma = 50.0
+
+            if mean_luma > best_luma:
+                best_luma = mean_luma
+                best_frame = frame
+
+            if mean_luma >= 22.0:
+                break
+
+        cap.release()
+
+        if best_frame is None:
+            return False
+
+        # Resize within 320x320 keeping aspect ratio
+        fh, fw = best_frame.shape[:2]
+        if fw > 0 and fh > 0:
+            scale = min(320.0 / fw, 320.0 / fh, 1.0)
+            nw = max(16, int(round(fw * scale)))
+            nh = max(16, int(round(fh * scale)))
+            if (nw, nh) != (fw, fh):
+                best_frame = cv2.resize(best_frame, (nw, nh), interpolation=cv2.INTER_AREA)
+
+        # Save JPEG under ~195 KB
+        for q in (85, 70, 55, 40):
+            ok_enc, buf = cv2.imencode(".jpg", best_frame, [int(cv2.IMWRITE_JPEG_QUALITY), q])
+            if ok_enc and buf is not None:
+                raw_bytes = buf.tobytes()
+                if 0 < len(raw_bytes) <= 195 * 1024:
+                    with open(thumb_path, "wb") as f:
+                        f.write(raw_bytes)
+                    return True
+    except Exception:
+        pass
+    return False
 
 
 def _write_basic_jpeg(path: str, width: int = 160, height: int = 90) -> str | None:
@@ -450,8 +537,8 @@ def _make_card_thumbnail(thumb_path: str, title: str, size_label: str) -> str | 
 
 def _build_video_thumbnail(file_path: str, tmp_dir: str, title: str = "", size_label: str = "") -> tuple[str | None, int, int, int]:
     """
-    Tries ffmpeg frame capture + ffprobe metadata first; falls back to a generated JPEG card
-    when ffmpeg is not installed or frame extraction fails.
+    Tries ffmpeg frame capture first, then OpenCV (cv2) frame capture (works without ffmpeg CLI),
+    and falls back to a generated JPEG card if neither succeeds.
     """
     duration, width, height = _probe_video_meta(file_path)
     ffmpeg_bin = shutil.which("ffmpeg")
@@ -477,6 +564,9 @@ def _build_video_thumbnail(file_path: str, tmp_dir: str, title: str = "", size_l
                     return thumb_path, duration, width, height
             except Exception:
                 pass
+
+    if _extract_frame_via_opencv(file_path, thumb_path, duration):
+        return thumb_path, duration, width, height
 
     generated = _make_card_thumbnail(thumb_path, title, size_label)
     return generated, duration, width, height
