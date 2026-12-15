@@ -871,8 +871,22 @@ def missing_vars() -> list[str]:
 async def download_direct(url: str, path: str, tracker: ProgressTracker) -> None:
     start = time.monotonic()
     downloaded = 0
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}/" if parsed.scheme and parsed.netloc else ""
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    if origin:
+        headers["Referer"] = origin
+
     client = await get_http_client()
-    async with client.stream("GET", url, follow_redirects=True, timeout=180.0) as res:
+    async with client.stream("GET", url, headers=headers, follow_redirects=True, timeout=180.0) as res:
         res.raise_for_status()
         total = int(res.headers.get("content-length") or "0")
         with open(path, "wb") as f:
