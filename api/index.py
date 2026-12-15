@@ -41,8 +41,6 @@ PLAYER_CLIENT_ATTEMPTS = [
 ACTIVE_JOBS: dict[str, dict[str, object]] = {}
 SEEN_UPDATES: dict[int, float] = {}
 _SHARED_HTTP: httpx.AsyncClient | None = None
-_USER_CLIENT: Client | None = None
-_USER_CLIENT_LOCK = asyncio.Lock()
 
 
 class JobCancelled(Exception):
@@ -59,27 +57,7 @@ async def get_http_client() -> httpx.AsyncClient:
     return _SHARED_HTTP
 
 
-async def get_user_client() -> Client:
-    global _USER_CLIENT
-    if not API_ID or not API_HASH or not USER_SESSION_STRING:
-        raise RuntimeError("Missing TELEGRAM_API, TELEGRAM_HASH, or USER_SESSION_STRING for user-session upload.")
-    async with _USER_CLIENT_LOCK:
-        if _USER_CLIENT is None:
-            _USER_CLIENT = Client(
-                name="shadow_shared_user",
-                api_id=API_ID,
-                api_hash=API_HASH,
-                session_string=USER_SESSION_STRING,
-                in_memory=True,
-                no_updates=True,
-            )
-        if not _USER_CLIENT.is_connected:
-            await _USER_CLIENT.start()
-        return _USER_CLIENT
-
-
 def mark_update_seen(update_id: int | None) -> bool:
-    """Returns True if this update_id was already seen recently."""
     if update_id is None:
         return False
     now = time.monotonic()
@@ -287,9 +265,29 @@ async def send_doc_via_bot(chat_id: int, file_path: str, tracker: ProgressTracke
         reader.close()
 
 
+async def _resolve_user_target(client: Client, chat_id: int) -> int | str:
+    try:
+        async for _ in client.get_dialogs(limit=20):
+            break
+    except Exception:
+        pass
+
+    for candidate in ([chat_id, OWNER_ID, "me"] if OWNER_ID else [chat_id, "me"]):
+        if not candidate:
+            continue
+        try:
+            await client.get_chat(candidate)
+            return candidate
+        except Exception:
+            continue
+    return "me"
+
+
 async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: ProgressTracker) -> None:
     if tracker.is_cancelled():
         raise JobCancelled()
+    if not API_ID or not API_HASH or not USER_SESSION_STRING:
+        raise RuntimeError("Missing TELEGRAM_API, TELEGRAM_HASH, or USER_SESSION_STRING for user-session upload.")
 
     total_size = os.path.getsize(file_path)
     start_time = time.monotonic()
@@ -312,20 +310,27 @@ async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: Progr
             force=True,
         )
 
-    client = await get_user_client()
-    if tracker.is_cancelled():
-        raise JobCancelled()
-    try:
-        await client.get_chat(chat_id)
-    except Exception:
-        pass
-
-    await client.send_document(
-        chat_id=chat_id,
-        document=file_path,
-        caption=os.path.basename(file_path),
-        progress=on_progress,
+    app_client = Client(
+        name=f"shadow_up_{uuid.uuid4().hex[:8]}",
+        api_id=API_ID,
+        api_hash=API_HASH,
+        session_string=USER_SESSION_STRING,
+        in_memory=True,
+        no_updates=True,
+        sleep_threshold=30,
     )
+
+    async with app_client:
+        if tracker.is_cancelled():
+            raise JobCancelled()
+        target = await _resolve_user_target(app_client, chat_id)
+        await app_client.send_document(
+            chat_id=target,
+            document=file_path,
+            caption=os.path.basename(file_path),
+            progress=on_progress,
+        )
+
     await tracker.edit("✅ Done!", reply_markup={"inline_keyboard": []}, force=True)
 
 
@@ -569,7 +574,7 @@ async def _process_webhook(request: Request):
             await answer_callback(cb_id, "Not allowed.")
             return {"ok": True}
 
-                if cb_data.startswith("cancel:"):
+        if cb_data.startswith("cancel:"):
             job_id = cb_data.split(":", 1)[1]
             if job_id in ACTIVE_JOBS:
                 ACTIVE_JOBS[job_id]["cancelled"] = True
@@ -626,5 +631,3 @@ async def catch_all(full_path: str, request: Request):
     if request.method == "POST":
         return await _process_webhook(request)
     return {"working": True, "path": full_path, "missing_vars": missing_vars()}
-    
-    
