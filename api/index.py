@@ -874,12 +874,13 @@ LARGE_CHUNK_BYTES = 300 * 1024 * 1024
 
 
 async def _probe_remote_file(url: str, headers: dict[str, str]) -> tuple[int, bool]:
-    """Returns (total_bytes, supports_byte_ranges) via HEAD or ranged GET probe."""
+    """Returns (total_bytes, supports_byte_ranges) via HEAD or 1-byte Range GET probe."""
     total_bytes = 0
     accept_ranges = ""
     client = await get_http_client()
+
     try:
-        head_res = await client.head(url, headers=headers, follow_redirects=True, timeout=20.0)
+        head_res = await client.head(url, headers=headers, follow_redirects=True, timeout=10.0)
         if head_res.status_code < 400:
             total_bytes = int(head_res.headers.get("content-length") or "0")
             accept_ranges = (head_res.headers.get("accept-ranges") or "").lower()
@@ -889,7 +890,7 @@ async def _probe_remote_file(url: str, headers: dict[str, str]) -> tuple[int, bo
     if total_bytes <= 0 or not accept_ranges:
         probe_headers = {**headers, "Range": "bytes=0-0"}
         try:
-            async with client.stream("GET", url, headers=probe_headers, follow_redirects=True, timeout=25.0) as res:
+            async with client.stream("GET", url, headers=probe_headers, follow_redirects=True, timeout=12.0) as res:
                 if res.status_code == 206:
                     cr = res.headers.get("content-range") or ""
                     if "/" in cr:
@@ -955,6 +956,7 @@ async def _run_chunked_large_download(
     tmp_dir: str,
     suggested_name: str = "",
     item_prefix: str = "",
+    webpage_url: str = "",
 ) -> int:
     """Downloads >400 MB files in ~300 MB slices, uploads each slice, and deletes it immediately."""
     ranges: list[tuple[int, int]] = []
@@ -1013,7 +1015,7 @@ async def _run_chunked_large_download(
                 tracker,
                 tmp_dir=tmp_dir,
                 source_url=url,
-                meta={"title": f"{clean_stem} (Part {idx}/{total_parts})", "webpage_url": url},
+                meta={"title": f"{clean_stem} (Part {idx}/{total_parts})", "webpage_url": webpage_url or url},
             )
             sent_parts += 1
         finally:
@@ -1046,6 +1048,7 @@ async def handle_large_direct_url(chat_id: int, url: str, total_bytes: int, head
             headers=headers,
             tracker=tracker,
             tmp_dir=tmp_dir,
+            webpage_url=url,
         )
         await tracker.edit(
             f"✅ Sent all {sent_parts} part(s) ({fmt_bytes(total_bytes)})!",
@@ -1373,14 +1376,10 @@ async def handle_unzip_url(chat_id: int, url: str) -> None:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-
-import asyncio
-import re
 from pathlib import PurePosixPath
 from urllib.parse import urlparse, urljoin, urlunparse
-
-import httpx
 from bs4 import BeautifulSoup
+
 
 BUNKR_SIGN_API = "https://glb-apisign.cdn.cr/sign"
 BUNKR_DOWNLOAD_API = "https://dl.bunkr.cr/api/_001_v2"
@@ -1685,32 +1684,33 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
             raw_name = item["filename"] or get_filename(media_url) or f"bunkr_{idx}.mp4"
             if "." not in os.path.basename(raw_name):
                 raw_name = f"{raw_name}.mp4"
+            dl_headers = {
+                **DEFAULT_HEADERS,
+                "Accept": "*/*",
+                "Accept-Language": "en-US,en;q=0.9",
+                "Connection": "keep-alive",
+                "Referer": ref_url or BUNKR_DOWNLOAD_REFERER,
+            }
             out_path = os.path.join(tmp_dir, f"{idx:02d}_{raw_name}")
-            remote_bytes, supports_ranges = await _probe_remote_file(media_url, dl_headers)
-            if remote_bytes > LARGE_FILE_THRESHOLD_BYTES and supports_ranges:
-                await _run_chunked_large_download(
-                    chat_id=chat_id,
-                    url=media_url,
-                    total_bytes=remote_bytes,
-                    headers=dl_headers,
-                    tracker=tracker,
-                    tmp_dir=tmp_dir,
-                    suggested_name=raw_name,
-                    item_prefix=f"[{idx}/{total_items}]",
-                )
-                sent_count += 1
-                continue
-
             try:
+                remote_bytes, supports_ranges = await _probe_remote_file(media_url, dl_headers)
+                if remote_bytes > LARGE_FILE_THRESHOLD_BYTES and supports_ranges:
+                    await _run_chunked_large_download(
+                        chat_id=chat_id,
+                        url=media_url,
+                        total_bytes=remote_bytes,
+                        headers=dl_headers,
+                        tracker=tracker,
+                        tmp_dir=tmp_dir,
+                        suggested_name=raw_name,
+                        item_prefix=f"[{idx}/{total_items}]",
+                        webpage_url=url,
+                    )
+                    sent_count += 1
+                    continue
+
                 start_dl = time.monotonic()
                 downloaded = 0
-                dl_headers = {
-                    **DEFAULT_HEADERS,
-                    "Accept": "*/*",
-                    "Accept-Language": "en-US,en;q=0.9",
-                    "Connection": "keep-alive",
-                    "Referer": ref_url or BUNKR_DOWNLOAD_REFERER,
-                }
                 client = await get_http_client()
                 async with client.stream("GET", media_url, headers=dl_headers, follow_redirects=True, timeout=180.0) as res:
                     res.raise_for_status()
@@ -1751,6 +1751,12 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                 raise
             except Exception:
                 continue
+            finally:
+                try:
+                    if os.path.exists(out_path):
+                        os.remove(out_path)
+                except Exception:
+                    pass
 
         if sent_count == 0:
             raise RuntimeError("Could not download or send any files from the Bunkr URL.")
@@ -1779,6 +1785,10 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
 
     if has_active_job_for_url(chat_id, url):
         await send_status_msg(chat_id, "⏳ Already processing this link.")
+        return
+
+    if _is_bunkr_url(url):
+        await handle_bunkr_url(chat_id, url)
         return
 
     path_ext = os.path.splitext(urlparse(url).path or "")[1].lower()
