@@ -2,6 +2,8 @@ import os
 import shutil
 from urllib.parse import urlparse
 
+from .config_and_ui import UPLOAD_GROUP_ID, get_http_client
+
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts"}
 AUDIO_EXTS = {".mp3", ".m4a", ".ogg", ".opus", ".flac", ".wav", ".aac"}
 

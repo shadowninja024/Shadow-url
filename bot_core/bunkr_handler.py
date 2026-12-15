@@ -23,7 +23,7 @@ from .config_and_ui import (
     missing_vars,
     send_status_msg,
 )
-from .downloaders import LARGE_FILE_THRESHOLD_BYTES, _probe_remote_file, _run_chunked_large_download
+from .downloaders import LARGE_FILE_THRESHOLD_BYTES, _cleanup_stale_temp_dirs, _probe_remote_file, _run_chunked_large_download
 from .telegram_uploader import send_document_smart
 
 BUNKR_SIGN_API = "https://glb-apisign.cdn.cr/sign"

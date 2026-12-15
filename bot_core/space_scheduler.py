@@ -9,9 +9,8 @@ from typing import Awaitable, Callable
 
 from .config_and_ui import ACTIVE_JOBS, fmt_bytes, send_status_msg
 
-# Thresholds & dynamic disk budget rules
-LARGE_TASK_THRESHOLD_BYTES = 350 * 1024 * 1024   # >= 350 MB (e.g., ~1 GB) runs exclusively one at a time
-SMALL_TASK_ASSUMED_BYTES = 25 * 1024 * 1024     # Assumed footprint when remote size is unknown (e.g., 10-20 MB small tasks)
+LARGE_TASK_THRESHOLD_BYTES = 350 * 1024 * 1024   # >= 350 MB runs exclusively one at a time
+SMALL_TASK_ASSUMED_BYTES = 25 * 1024 * 1024     # Assumed footprint when remote size is unknown
 SAFETY_HEADROOM_BYTES = 128 * 1024 * 1024       # Keep at least 128 MB free margin on disk
 MAX_SMALL_PARALLEL_TASKS = 4                    # Cap small parallel tasks when disk space allows
 
@@ -33,12 +32,10 @@ class SpaceAwareTaskScheduler:
     """
     Dynamically schedules incoming download/upload links based on free disk space
     and estimated file size:
-    - Small files (e.g. 10-20 MB): multiple tasks can run concurrently as long as
-      free disk space covers (current_reserved_bytes + new_task_bytes + safety_headroom),
-      no exclusive large task is currently active, and concurrency cap isn't exceeded.
-    - Large files (e.g. ~1 GB): acquires exclusive slot once enough free disk space is
-      available; while a large task is running, any newly sent links wait in the queue
-      until the large task completes.
+    - Small files (e.g. 10-20 MB): multiple tasks can run concurrently when free disk
+      space covers current reserved space + new task size + safety margin.
+    - Large files (~1 GB / >= 350 MB): runs one at a time; links sent while a large
+      download is active wait in queue until it finishes.
     """
 
     def __init__(self) -> None:
@@ -46,7 +43,7 @@ class SpaceAwareTaskScheduler:
         self._seq = 0
         self._queue: list[QueuedTask] = []
         self._running: dict[str, QueuedTask] = {}
-        self._draining = False
+        self._bg_tasks: set[asyncio.Task] = set()
 
     def get_free_disk_bytes(self, target_dir: str | None = None) -> int:
         check_path = target_dir or tempfile.gettempdir()
@@ -71,12 +68,9 @@ class SpaceAwareTaskScheduler:
         is_large = task.estimated_bytes >= LARGE_TASK_THRESHOLD_BYTES
         req_bytes = max(task.estimated_bytes, SMALL_TASK_ASSUMED_BYTES)
 
-        # If a large task (like ~1 GB) is already active, wait until it finishes
         if self.is_large_task_active():
             return False, "Large download active; waiting for it to finish."
 
-        # If this incoming task itself is large, wait until no other tasks are running
-        # so it has full space and exclusive execution.
         if is_large and self._running:
             return False, "Waiting for active tasks to finish before starting large download."
 
@@ -110,6 +104,12 @@ class SpaceAwareTaskScheduler:
             ],
         }
 
+    def _spawn(self, coro: Awaitable[None]) -> asyncio.Task:
+        t = asyncio.create_task(coro)
+        self._bg_tasks.add(t)
+        t.add_done_callback(self._bg_tasks.discard)
+        return t
+
     async def submit(
         self,
         chat_id: int,
@@ -117,7 +117,7 @@ class SpaceAwareTaskScheduler:
         runner: Callable[[], Awaitable[None]],
         estimated_bytes: int = 0,
         label: str = "Link",
-    ) -> str:
+    ) -> asyncio.Task | None:
         task_id = uuid.uuid4().hex[:10]
         eff_est = estimated_bytes if estimated_bytes > 0 else SMALL_TASK_ASSUMED_BYTES
 
@@ -135,31 +135,32 @@ class SpaceAwareTaskScheduler:
             can_now, reason = self.can_admit(item)
             if can_now:
                 self._running[task_id] = item
-                asyncio.create_task(self._execute_task(item))
-            else:
-                self._queue.append(item)
-                pos = len(self._queue)
-                size_note = f" (~{fmt_bytes(estimated_bytes)})" if estimated_bytes > 0 else " (size checked before start)"
-                try:
-                    msg_id = await send_status_msg(
-                        chat_id,
-                        f"⏳ Queued #{pos} ({label}{size_note}): {reason}\nWill start automatically when space/slot is ready.",
-                    )
-                    item.status_msg_id = msg_id
-                except Exception:
-                    pass
-            if not self._draining:
-                self._draining = True
-                asyncio.create_task(self._drain_loop())
-        return task_id
+                return self._spawn(self._execute_task(item))
+
+            self._queue.append(item)
+            pos = len(self._queue)
+            size_note = f" (~{fmt_bytes(estimated_bytes)})" if estimated_bytes > 0 else " (size checked before start)"
+            try:
+                msg_id = await send_status_msg(
+                    chat_id,
+                    f"⏳ Queued #{pos} ({label}{size_note}): {reason}\nWill start automatically when space/slot is ready.",
+                )
+                item.status_msg_id = msg_id
+            except Exception:
+                pass
+            return None
 
     async def _execute_task(self, item: QueuedTask) -> None:
         try:
             await item.runner()
+        except Exception as exc:
+            try:
+                await send_status_msg(item.chat_id, f"❌ Task error ({item.label}): {exc}")
+            except Exception:
+                pass
         finally:
             async with self._lock:
                 self._running.pop(item.task_id, None)
-                # Remove any cancelled items from queue
                 self._queue = [
                     q for q in self._queue
                     if not (q.task_id in ACTIVE_JOBS and ACTIVE_JOBS[q.task_id].get("cancelled"))
@@ -174,24 +175,10 @@ class SpaceAwareTaskScheduler:
             ok, _ = self.can_admit(item)
             if ok:
                 self._running[item.task_id] = item
-                asyncio.create_task(self._execute_task(item))
+                self._spawn(self._execute_task(item))
             else:
                 still_waiting.append(item)
         self._queue = still_waiting
-
-    async def _drain_loop(self) -> None:
-        try:
-            while True:
-                await asyncio.sleep(2.0)
-                async with self._lock:
-                    if not self._queue and not self._running:
-                        self._draining = False
-                        return
-                    if self._queue:
-                        await self._dispatch_eligible_locked()
-        except Exception:
-            async with self._lock:
-                self._draining = False
 
 
 TASK_SCHEDULER = SpaceAwareTaskScheduler()

@@ -41,11 +41,26 @@ from .config_and_ui import (
     send_status_msg,
     write_cookies_file,
 )
-from .media_preview import _build_video_thumbnail, _friendly_title, has_ffmpeg
+from .media_preview import AUDIO_EXTS, VIDEO_EXTS, _build_video_thumbnail, _friendly_title, has_ffmpeg
 from .telegram_uploader import send_document_smart
 
 LARGE_FILE_THRESHOLD_BYTES = 300 * 1024 * 1024
 LARGE_CHUNK_BYTES = 200 * 1024 * 1024
+
+
+def _cleanup_stale_temp_dirs(keep_prefix: str = "") -> None:
+    base_tmp = tempfile.gettempdir()
+    try:
+        for entry in os.listdir(base_tmp):
+            if not entry.startswith("shadow_"):
+                continue
+            if keep_prefix and entry.startswith(keep_prefix):
+                continue
+            full = os.path.join(base_tmp, entry)
+            if os.path.isdir(full):
+                shutil.rmtree(full, ignore_errors=True)
+    except Exception:
+        pass
 
 
 def _cleanup_stale_temp_dirs(keep_prefix: str = "") -> None:
