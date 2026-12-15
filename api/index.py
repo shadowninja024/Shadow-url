@@ -27,6 +27,17 @@ async def send_msg(chat_id: int, text: str) -> None:
         )
 
 
+async def send_doc_via_bot(chat_id: int, file_path: str) -> None:
+    async with httpx.AsyncClient(timeout=240.0) as client:
+        with open(file_path, "rb") as f:
+            res = await client.post(
+                f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument",
+                data={"chat_id": str(chat_id), "caption": os.path.basename(file_path)},
+                files={"document": (os.path.basename(file_path), f)},
+            )
+        res.raise_for_status()
+
+
 def get_filename(url: str) -> str:
     name = os.path.basename(urlparse(url).path)
     return name or "file.bin"
@@ -94,28 +105,8 @@ async def handle_url(chat_id: int, url: str) -> None:
             file_path = os.path.join(tmp_dir, get_filename(url))
             await download_direct(url, file_path)
 
-        await send_msg(chat_id, "Uploading via user session...")
-
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            asyncio.set_event_loop(asyncio.new_event_loop())
-
-        from pyrogram import Client
-
-        async with Client(
-            name="shadow_user",
-            api_id=API_ID,
-            api_hash=API_HASH,
-            session_string=USER_SESSION_STRING,
-            in_memory=True,
-        ) as user:
-            await user.send_document(
-                chat_id=chat_id,
-                document=file_path,
-                caption=os.path.basename(file_path),
-            )
-
+        await send_msg(chat_id, "Uploading...")
+        await send_doc_via_bot(chat_id, file_path)
         await send_msg(chat_id, "Done!")
     except Exception as e:
         await send_msg(chat_id, f"Error: {e}")
