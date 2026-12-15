@@ -482,24 +482,69 @@ def _build_video_thumbnail(file_path: str, tmp_dir: str, title: str = "", size_l
     return generated, duration, width, height
 
 
+async def _download_remote_thumb(thumb_url: str, dest_path: str) -> str | None:
+    if not thumb_url or not (thumb_url.startswith("http://") or thumb_url.startswith("https://")):
+        return None
+    try:
+        client = await get_http_client()
+        res = await client.get(thumb_url, follow_redirects=True, timeout=20.0)
+        res.raise_for_status()
+        content = res.content or b""
+        if len(content) < 64:
+            return None
+        with open(dest_path, "wb") as f:
+            f.write(content)
+        try:
+            from PIL import Image
+            with Image.open(dest_path) as im:
+                rgb = im.convert("RGB")
+                rgb.thumbnail((320, 320))
+                rgb.save(dest_path, format="JPEG", quality=85)
+        except Exception:
+            pass
+        if os.path.exists(dest_path) and os.path.getsize(dest_path) > 0:
+            return dest_path
+    except Exception:
+        pass
+    return None
+
+
+def _format_video_caption(title: str, source_url: str = "", meta: dict | None = None) -> str:
+    clean_title = ((meta or {}).get("title") or title or "Video").strip()
+    web_url = ((meta or {}).get("webpage_url") or source_url or "").strip()
+    link_line = ""
+    if web_url and len(web_url) <= 120 and "token=" not in web_url:
+        link_line = f"\n{web_url}"
+    return f"🎬 {clean_title}{link_line}\n\n✨ Shadow么Ninja"
+
+
 async def send_doc_via_bot(
     chat_id: int,
     file_path: str,
     tracker: ProgressTracker,
     tmp_dir: str = "",
     source_url: str = "",
+    meta: dict | None = None,
 ) -> None:
     if tracker.is_cancelled():
         raise JobCancelled()
     total_size = os.path.getsize(file_path)
     kind = _media_kind(file_path)
-    title = _friendly_title(file_path, source_url)
+    title = ((meta or {}).get("title") or _friendly_title(file_path, source_url)).strip()[:120]
     endpoint = "sendVideo" if kind == "video" else ("sendAudio" if kind == "audio" else "sendDocument")
     field_name = "video" if kind == "video" else ("audio" if kind == "audio" else "document")
 
     thumb_path, duration, width, height = (None, 0, 0, 0)
     if kind == "video" and tmp_dir:
-        thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, tmp_dir, title, fmt_bytes(total_size))
+        remote_thumb = os.path.join(tmp_dir, "remote_thumb.jpg")
+        thumb_path = await _download_remote_thumb(str((meta or {}).get("thumbnail") or ""), remote_thumb)
+        if not thumb_path:
+            thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, tmp_dir, title, fmt_bytes(total_size))
+        else:
+            p_dur, p_w, p_h = await asyncio.to_thread(_probe_video_meta, file_path)
+            duration = p_dur or int((meta or {}).get("duration") or 0)
+            width = p_w or int((meta or {}).get("width") or 0)
+            height = p_h or int((meta or {}).get("height") or 0)
 
     def on_upload_bytes(sent: int, speed: float) -> None:
         pct = (sent / total_size * 100.0) if total_size > 0 else 0.0
@@ -509,7 +554,7 @@ async def send_doc_via_bot(
     thumb_f = open(thumb_path, "rb") if thumb_path else None
     try:
         client = await get_http_client()
-        data_payload: dict[str, str] = {"chat_id": str(chat_id), "caption": f"🎬 {title}"}
+        data_payload: dict[str, str] = {"chat_id": str(chat_id), "caption": _format_video_caption(title, source_url, meta)}
         if kind == "video":
             data_payload["supports_streaming"] = "true"
             if duration > 0:
@@ -559,6 +604,7 @@ async def send_doc_via_user_session(
     tracker: ProgressTracker,
     tmp_dir: str = "",
     source_url: str = "",
+    meta: dict | None = None,
 ) -> None:
     if tracker.is_cancelled():
         raise JobCancelled()
@@ -567,14 +613,23 @@ async def send_doc_via_user_session(
 
     total_size = os.path.getsize(file_path)
     kind = _media_kind(file_path)
-    title = _friendly_title(file_path, source_url)
-    out_name = f"{title}{os.path.splitext(file_path)[1] or '.mp4'}"
+    title = ((meta or {}).get("title") or _friendly_title(file_path, source_url)).strip()[:120]
+    safe_file_stem = _friendly_title(file_path, source_url)
+    out_name = f"{safe_file_stem}{os.path.splitext(file_path)[1] or '.mp4'}"
     start_time = time.monotonic()
     last_ui_update = 0.0
 
     thumb_path, duration, width, height = (None, 0, 0, 0)
     if kind == "video" and tmp_dir:
-        thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, tmp_dir, title, fmt_bytes(total_size))
+        remote_thumb = os.path.join(tmp_dir, "remote_thumb.jpg")
+        thumb_path = await _download_remote_thumb(str((meta or {}).get("thumbnail") or ""), remote_thumb)
+        if not thumb_path:
+            thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, tmp_dir, title, fmt_bytes(total_size))
+        else:
+            p_dur, p_w, p_h = await asyncio.to_thread(_probe_video_meta, file_path)
+            duration = p_dur or int((meta or {}).get("duration") or 0)
+            width = p_w or int((meta or {}).get("width") or 0)
+            height = p_h or int((meta or {}).get("height") or 0)
 
     async def on_progress(current: int, total: int) -> None:
         nonlocal last_ui_update
@@ -617,7 +672,7 @@ async def send_doc_via_user_session(
                         "chat_id": target,
                         "video": file_path,
                         "file_name": out_name,
-                        "caption": f"🎬 {title}",
+                        "caption": _format_video_caption(title, source_url, meta),
                         "supports_streaming": True,
                         "progress": on_progress,
                     }
@@ -676,12 +731,13 @@ async def send_document_smart(
     tracker: ProgressTracker,
     tmp_dir: str = "",
     source_url: str = "",
+    meta: dict | None = None,
 ) -> None:
     size = os.path.getsize(file_path)
     if size > BOT_API_LIMIT_BYTES:
-        await send_doc_via_user_session(chat_id, file_path, tracker, tmp_dir=tmp_dir, source_url=source_url)
+        await send_doc_via_user_session(chat_id, file_path, tracker, tmp_dir=tmp_dir, source_url=source_url, meta=meta)
     else:
-        await send_doc_via_bot(chat_id, file_path, tracker, tmp_dir=tmp_dir, source_url=source_url)
+        await send_doc_via_bot(chat_id, file_path, tracker, tmp_dir=tmp_dir, source_url=source_url, meta=meta)
 
 
 def get_filename(url: str) -> str:
@@ -758,6 +814,7 @@ def _run_ytdlp_once(
     format_spec: str,
     clients: list[str] | None = None,
     cookie_path: str | None = None,
+    out_meta: dict | None = None,
 ) -> str:
     import yt_dlp
 
@@ -776,9 +833,12 @@ def _run_ytdlp_once(
     inspect_opts["skip_download"] = True
 
     chosen_fmt = format_spec
+    inspected_info: dict = {}
     try:
         with yt_dlp.YoutubeDL(inspect_opts) as ydl:
             info = ydl.extract_info(url, download=False)
+            if isinstance(info, dict):
+                inspected_info = info
             if tracker.is_cancelled():
                 raise JobCancelled()
             picked = _pick_any_format(info, allow_merge=has_ffmpeg())
@@ -799,6 +859,14 @@ def _run_ytdlp_once(
         dl_info = ydl.extract_info(url, download=True)
         if tracker.is_cancelled():
             raise JobCancelled()
+        src_info = dl_info if isinstance(dl_info, dict) else inspected_info
+        if out_meta is not None and isinstance(src_info, dict):
+            out_meta["title"] = str(src_info.get("title") or "").strip()
+            out_meta["thumbnail"] = str(src_info.get("thumbnail") or "").strip()
+            out_meta["duration"] = int(float(src_info.get("duration") or 0))
+            out_meta["width"] = int(src_info.get("width") or 0)
+            out_meta["height"] = int(src_info.get("height") or 0)
+            out_meta["webpage_url"] = str(src_info.get("webpage_url") or url).strip()
         prepared = ydl.prepare_filename(dl_info)
         if os.path.exists(prepared):
             return prepared
@@ -808,7 +876,13 @@ def _run_ytdlp_once(
         return max(files, key=os.path.getsize)
 
 
-def download_with_ytdlp(url: str, tmp_dir: str, tracker: ProgressTracker, format_spec: str) -> str:
+def download_with_ytdlp(
+    url: str,
+    tmp_dir: str,
+    tracker: ProgressTracker,
+    format_spec: str,
+    out_meta: dict | None = None,
+) -> str:
     cookie_path = write_cookies_file(tmp_dir)
     last_err: Exception | None = None
     candidates = [format_spec] + [f for f in FALLBACK_FORMATS if f != format_spec]
@@ -827,6 +901,7 @@ def download_with_ytdlp(url: str, tmp_dir: str, tracker: ProgressTracker, format
                     fmt,
                     clients=clients,
                     cookie_path=cookie_path,
+                    out_meta=out_meta,
                 )
             except JobCancelled:
                 raise
@@ -861,10 +936,11 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
     )
     tracker = ProgressTracker(chat_id, msg_id, job_id, loop)
     tmp_dir = tempfile.mkdtemp(prefix="shadow_")
+    yt_meta: dict = {}
 
     try:
         try:
-            file_path = await asyncio.to_thread(download_with_ytdlp, url, tmp_dir, tracker, format_spec)
+            file_path = await asyncio.to_thread(download_with_ytdlp, url, tmp_dir, tracker, format_spec, yt_meta)
         except JobCancelled:
             raise
         except Exception as e:
@@ -887,7 +963,7 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
             reply_markup=cancel_keyboard(job_id),
             force=True,
         )
-        await send_document_smart(chat_id, file_path, tracker, tmp_dir=tmp_dir, source_url=url)
+        await send_document_smart(chat_id, file_path, tracker, tmp_dir=tmp_dir, source_url=url, meta=yt_meta)
     except JobCancelled:
         await tracker.edit("⛔ Cancelled.", reply_markup={"inline_keyboard": []}, force=True)
     except Exception as e:
