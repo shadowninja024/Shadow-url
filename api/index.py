@@ -20,6 +20,7 @@ API_HASH = (os.environ.get("TELEGRAM_HASH") or "").strip()
 BOT_TOKEN = (os.environ.get("BOT_TOKEN") or "").strip()
 USER_SESSION_STRING = (os.environ.get("USER_SESSION_STRING") or "").strip()
 OWNER_ID = int((os.environ.get("OWNER_ID") or "0").strip() or "0")
+UPLOAD_GROUP_ID = int((os.environ.get("UPLOAD_GROUP_ID") or os.environ.get("GROUP_CHAT_ID") or os.environ.get("TARGET_GROUP_ID") or "0").strip() or "0")
 YTDLP_PROXY = (os.environ.get("YTDLP_PROXY") or "").strip()
 YT_COOKIES = os.environ.get("YT_COOKIES") or ""
 
@@ -628,6 +629,15 @@ def _format_video_caption(title: str, source_url: str = "", meta: dict | None = 
     return f"🎬 {clean_title}{link_line}\n\n✨ Shadow么Ninja"
 
 
+def _resolve_group_chat_id(chat_id: int) -> int:
+    if UPLOAD_GROUP_ID != 0:
+        return UPLOAD_GROUP_ID
+    if chat_id < 0:
+        return chat_id
+    raise RuntimeError(
+        "Videos can only be uploaded to a group chat. Send the link inside a group chat or set UPLOAD_GROUP_ID (negative group chat ID)."
+    )
+
 async def send_doc_via_bot(
     chat_id: int,
     file_path: str,
@@ -640,16 +650,18 @@ async def send_doc_via_bot(
         raise JobCancelled()
     total_size = os.path.getsize(file_path)
     kind = _media_kind(file_path)
+    target_chat_id = _resolve_group_chat_id(chat_id) if kind == "video" else chat_id
     title = ((meta or {}).get("title") or _friendly_title(file_path, source_url)).strip()[:120]
     endpoint = "sendVideo" if kind == "video" else ("sendAudio" if kind == "audio" else "sendDocument")
     field_name = "video" if kind == "video" else ("audio" if kind == "audio" else "document")
 
     thumb_path, duration, width, height = (None, 0, 0, 0)
-    if kind == "video" and tmp_dir:
-        remote_thumb = os.path.join(tmp_dir, "remote_thumb.jpg")
+    eff_tmp_dir = tmp_dir or os.path.dirname(os.path.abspath(file_path)) or tempfile.gettempdir()
+    if kind == "video" and eff_tmp_dir:
+        remote_thumb = os.path.join(eff_tmp_dir, "remote_thumb.jpg")
         thumb_path = await _download_remote_thumb(str((meta or {}).get("thumbnail") or ""), remote_thumb)
         if not thumb_path:
-            thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, tmp_dir, title, fmt_bytes(total_size))
+            thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, eff_tmp_dir, title, fmt_bytes(total_size))
         else:
             p_dur, p_w, p_h = await asyncio.to_thread(_probe_video_meta, file_path)
             duration = p_dur or int((meta or {}).get("duration") or 0)
@@ -664,7 +676,7 @@ async def send_doc_via_bot(
     thumb_f = open(thumb_path, "rb") if thumb_path else None
     try:
         client = await get_http_client()
-        data_payload: dict[str, str] = {"chat_id": str(chat_id), "caption": _format_video_caption(title, source_url, meta)}
+        data_payload: dict[str, str] = {"chat_id": str(target_chat_id), "caption": _format_video_caption(title, source_url, meta)}
         if kind == "video":
             data_payload["supports_streaming"] = "true"
             if duration > 0:
@@ -691,9 +703,20 @@ async def send_doc_via_bot(
             thumb_f.close()
 
 
-async def _resolve_user_target(client: Client, chat_id: int) -> int | str:
-    # Check if chat_id is a group/supergroup/channel where the user account can post directly.
-    # Private bot DMs (positive/bot user chat_id) cannot receive direct messages from a user account.
+async def _resolve_user_target(client: Client, chat_id: int, require_group: bool = False) -> int | str:
+    if require_group:
+        group_id = _resolve_group_chat_id(chat_id)
+        try:
+            async for _ in client.get_dialogs(limit=25):
+                break
+        except Exception:
+            pass
+        try:
+            await client.get_chat(group_id)
+        except Exception:
+            pass
+        return group_id
+
     if chat_id < 0:
         try:
             await client.get_chat(chat_id)
@@ -730,11 +753,12 @@ async def send_doc_via_user_session(
     last_ui_update = 0.0
 
     thumb_path, duration, width, height = (None, 0, 0, 0)
-    if kind == "video" and tmp_dir:
-        remote_thumb = os.path.join(tmp_dir, "remote_thumb.jpg")
+    eff_tmp_dir = tmp_dir or os.path.dirname(os.path.abspath(file_path)) or tempfile.gettempdir()
+    if kind == "video" and eff_tmp_dir:
+        remote_thumb = os.path.join(eff_tmp_dir, "remote_thumb.jpg")
         thumb_path = await _download_remote_thumb(str((meta or {}).get("thumbnail") or ""), remote_thumb)
         if not thumb_path:
-            thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, tmp_dir, title, fmt_bytes(total_size))
+            thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, eff_tmp_dir, title, fmt_bytes(total_size))
         else:
             p_dur, p_w, p_h = await asyncio.to_thread(_probe_video_meta, file_path)
             duration = p_dur or int((meta or {}).get("duration") or 0)
@@ -774,7 +798,7 @@ async def send_doc_via_user_session(
                 app_client.me = await app_client.get_me()
             if tracker.is_cancelled():
                 raise JobCancelled()
-            target = await _resolve_user_target(app_client, chat_id)
+            target = await _resolve_user_target(app_client, chat_id, require_group=(kind == "video"))
 
             async def _send_streamable():
                 if kind == "video":
@@ -814,13 +838,13 @@ async def send_doc_via_user_session(
 
             await asyncio.shield(_send_streamable())
 
-            if BOT_TOKEN and str(target) != str(chat_id):
+            if BOT_TOKEN and kind != "video" and str(target) != str(chat_id):
                 try:
                     client = await get_http_client()
                     note = (
                         f"🎬 {title} ({fmt_bytes(total_size)})\n"
                         f"Saved to Saved Messages (Telegram does not allow a user account to post directly into a private bot chat).\n"
-                        f"Tip: Add both the bot and your user account to a group chat to receive >50 MB videos directly in the chat."
+                        f"Tip: Add both the bot and your user account to a group chat to receive >50 MB files directly in the chat."
                     )
                     await client.post(
                         f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
@@ -869,8 +893,8 @@ def missing_vars() -> list[str]:
     return missing
 
 
-LARGE_FILE_THRESHOLD_BYTES = 120 * 1024 * 1024
-LARGE_CHUNK_BYTES = 120 * 1024 * 1024
+LARGE_FILE_THRESHOLD_BYTES = 300 * 1024 * 1024
+LARGE_CHUNK_BYTES = 200 * 1024 * 1024
 
 
 def _cleanup_stale_temp_dirs(keep_prefix: str = "") -> None:
@@ -978,8 +1002,8 @@ async def _run_chunked_large_download(
     total_parts = len(ranges)
     base_name = suggested_name or get_filename(url)
     _, ext = os.path.splitext(base_name)
-    if not ext:
-        ext = ".mp4" if "bunkr" in url.lower() else ".bin"
+    if not ext or ext.lower() not in VIDEO_EXTS | AUDIO_EXTS:
+        ext = ".mp4"
     clean_stem = _friendly_title(base_name, url)
     prefix_tag = f"{item_prefix} " if item_prefix else ""
 
@@ -1018,11 +1042,13 @@ async def _run_chunked_large_download(
                 reply_markup=cancel_keyboard(tracker.job_id),
                 force=True,
             )
+            part_thumb_dir = os.path.join(tmp_dir, f"thumb_part_{idx:02d}")
+            os.makedirs(part_thumb_dir, exist_ok=True)
             await send_document_smart(
                 chat_id,
                 part_path,
                 tracker,
-                tmp_dir=tmp_dir,
+                tmp_dir=part_thumb_dir,
                 source_url=url,
                 meta={"title": f"{clean_stem} (Part {idx}/{total_parts})", "webpage_url": webpage_url or url},
             )
@@ -1063,7 +1089,7 @@ async def handle_large_direct_url(chat_id: int, url: str, total_bytes: int, head
     loop = asyncio.get_running_loop()
     msg_id = await send_status_msg(
         chat_id,
-        f"📦 Large file ({fmt_bytes(total_bytes)}) > 400 MB. Preparing ~300 MB parts...",
+        f"📦 Large file ({fmt_bytes(total_bytes)}) > 300 MB. Preparing ~200 MB parts...",
         reply_markup=cancel_keyboard(job_id),
     )
     tracker = ProgressTracker(chat_id, msg_id, job_id, loop)
