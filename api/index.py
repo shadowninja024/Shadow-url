@@ -52,9 +52,24 @@ async def _estimate_link_bytes(url: str) -> int:
     return SMALL_TASK_ASSUMED_BYTES
 
 
+async def _run_scheduled(chat_id: int, url: str, label: str, estimated_bytes: int, runner) -> None:
+    task = await TASK_SCHEDULER.submit(
+        chat_id=chat_id,
+        url=url,
+        estimated_bytes=estimated_bytes,
+        label=label,
+        runner=runner,
+    )
+    if task is not None:
+        try:
+            await task
+        except Exception:
+            pass
+
+
 async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FORMAT) -> None:
     est = await _estimate_link_bytes(url)
-    await TASK_SCHEDULER.submit(
+    await _run_scheduled(
         chat_id=chat_id,
         url=url,
         estimated_bytes=est,
@@ -65,7 +80,7 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
 
 async def handle_large_direct_url(chat_id: int, url: str, total_bytes: int, headers: dict[str, str]) -> None:
     est = max(int(total_bytes or 0), LARGE_FILE_THRESHOLD_BYTES + 1)
-    await TASK_SCHEDULER.submit(
+    await _run_scheduled(
         chat_id=chat_id,
         url=url,
         estimated_bytes=est,
@@ -76,7 +91,7 @@ async def handle_large_direct_url(chat_id: int, url: str, total_bytes: int, head
 
 async def handle_unzip_url(chat_id: int, url: str) -> None:
     est = await _estimate_link_bytes(url)
-    await TASK_SCHEDULER.submit(
+    await _run_scheduled(
         chat_id=chat_id,
         url=url,
         estimated_bytes=est,
@@ -87,7 +102,7 @@ async def handle_unzip_url(chat_id: int, url: str) -> None:
 
 async def handle_bunkr_url(chat_id: int, url: str) -> None:
     est = await _estimate_link_bytes(url)
-    await TASK_SCHEDULER.submit(
+    await _run_scheduled(
         chat_id=chat_id,
         url=url,
         estimated_bytes=est,
