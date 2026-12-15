@@ -101,7 +101,7 @@ async def handle_url(chat_id: int, url: str) -> None:
         except RuntimeError:
             asyncio.set_event_loop(asyncio.new_event_loop())
 
-        from pyrofork import Client
+        from pyrogram import Client
 
         async with Client(
             name="shadow_user",
