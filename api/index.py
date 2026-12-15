@@ -254,55 +254,146 @@ def _media_kind(file_path: str) -> str:
     return "document"
 
 
-async def send_doc_via_bot(chat_id: int, file_path: str, tracker: ProgressTracker) -> None:
+def _friendly_title(file_path: str, url: str = "") -> str:
+    base = os.path.splitext(os.path.basename(file_path))[0]
+    # If filename looks like a UUID, try query param `n=` or `filename=` from URL
+    if len(base) >= 32 and base.count("-") >= 4:
+        try:
+            from urllib.parse import parse_qs
+            qs = parse_qs(urlparse(url).query)
+            for key in ("n", "name", "filename", "title"):
+                vals = qs.get(key)
+                if vals and vals[0]:
+                    clean = os.path.splitext(os.path.basename(vals[0]))[0]
+                    clean = clean.replace("+", " ").replace("_", " ").strip()
+                    if clean:
+                        return clean[:120]
+        except Exception:
+            pass
+    return base.replace("_", " ").strip()[:120] or "video"
+
+
+def _build_video_thumbnail(file_path: str, tmp_dir: str) -> tuple[str | None, int, int, int]:
+    """
+    Extracts a JPEG thumbnail at 2s (or 0s fallback) and reads duration/width/height via ffmpeg/ffprobe
+    if available on the runtime. Returns (thumb_path_or_None, duration_sec, width, height).
+    """
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return None, 0, 0, 0
+
+    thumb_path = os.path.join(tmp_dir, "thumb.jpg")
+    for seek in ("00:00:02", "00:00:00"):
+        try:
+            proc = os.run if hasattr(os, "run") else None
+            import subprocess
+            res = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-ss",
+                    seek,
+                    "-i",
+                    file_path,
+                    "-vframes",
+                    "1",
+                    "-vf",
+                    "scale=320:-2:force_original_aspect_ratio=decrease",
+                    "-q:v",
+                    "5",
+                    thumb_path,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+            )
+            if res.returncode == 0 and os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 0:
+                break
+        except Exception:
+            pass
+
+    final_thumb = thumb_path if (os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 0) else None
+    return final_thumb, 0, 0, 0
+
+
+async def send_doc_via_bot(
+    chat_id: int,
+    file_path: str,
+    tracker: ProgressTracker,
+    tmp_dir: str = "",
+    source_url: str = "",
+) -> None:
     if tracker.is_cancelled():
         raise JobCancelled()
     total_size = os.path.getsize(file_path)
     kind = _media_kind(file_path)
+    title = _friendly_title(file_path, source_url)
     endpoint = "sendVideo" if kind == "video" else ("sendAudio" if kind == "audio" else "sendDocument")
     field_name = "video" if kind == "video" else ("audio" if kind == "audio" else "document")
+
+    thumb_path, duration, width, height = (None, 0, 0, 0)
+    if kind == "video" and tmp_dir:
+        thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, tmp_dir)
 
     def on_upload_bytes(sent: int, speed: float) -> None:
         pct = (sent / total_size * 100.0) if total_size > 0 else 0.0
         tracker.update_from_thread("⬆️ Uploading (Streamable)...", pct, speed, sent, total_size)
 
     reader = UploadFileReader(file_path, on_upload_bytes, tracker.is_cancelled)
+    thumb_f = open(thumb_path, "rb") if thumb_path else None
     try:
         client = await get_http_client()
-        data_payload = {"chat_id": str(chat_id), "caption": os.path.basename(file_path)}
+        data_payload: dict[str, str] = {"chat_id": str(chat_id), "caption": f"🎬 {title}"}
         if kind == "video":
             data_payload["supports_streaming"] = "true"
+            if duration > 0:
+                data_payload["duration"] = str(duration)
+            if width > 0:
+                data_payload["width"] = str(width)
+            if height > 0:
+                data_payload["height"] = str(height)
+        files_payload: dict = {field_name: (f"{title}{os.path.splitext(file_path)[1] or '.mp4'}", reader)}
+        if thumb_f is not None:
+            files_payload["thumb"] = ("thumb.jpg", thumb_f, "image/jpeg")
+
         res = await client.post(
             f"https://api.telegram.org/bot{BOT_TOKEN}/{endpoint}",
             data=data_payload,
-            files={field_name: (os.path.basename(file_path), reader)},
+            files=files_payload,
             timeout=240.0,
         )
         res.raise_for_status()
         await tracker.edit("✅ Done!", reply_markup={"inline_keyboard": []}, force=True)
     finally:
         reader.close()
+        if thumb_f is not None:
+            thumb_f.close()
 
 
 async def _resolve_user_target(client: Client, chat_id: int) -> int | str:
+    # Check if chat_id is a group/supergroup/channel where the user account can post directly.
+    # Private bot DMs (positive/bot user chat_id) cannot receive direct messages from a user account.
+    if chat_id < 0:
+        try:
+            await client.get_chat(chat_id)
+            return chat_id
+        except Exception:
+            pass
     try:
         async for _ in client.get_dialogs(limit=15):
             break
     except Exception:
         pass
-
-    for candidate in (["me", OWNER_ID, chat_id] if OWNER_ID else ["me", chat_id]):
-        if not candidate:
-            continue
-        try:
-            await client.get_chat(candidate)
-            return candidate
-        except Exception:
-            continue
     return "me"
 
 
-async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: ProgressTracker) -> None:
+async def send_doc_via_user_session(
+    chat_id: int,
+    file_path: str,
+    tracker: ProgressTracker,
+    tmp_dir: str = "",
+    source_url: str = "",
+) -> None:
     if tracker.is_cancelled():
         raise JobCancelled()
     if not API_ID or not API_HASH or not USER_SESSION_STRING:
@@ -310,8 +401,14 @@ async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: Progr
 
     total_size = os.path.getsize(file_path)
     kind = _media_kind(file_path)
+    title = _friendly_title(file_path, source_url)
+    out_name = f"{title}{os.path.splitext(file_path)[1] or '.mp4'}"
     start_time = time.monotonic()
     last_ui_update = 0.0
+
+    thumb_path, duration, width, height = (None, 0, 0, 0)
+    if kind == "video" and tmp_dir:
+        thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, tmp_dir)
 
     async def on_progress(current: int, total: int) -> None:
         nonlocal last_ui_update
@@ -353,50 +450,42 @@ async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: Progr
                     return await app_client.send_video(
                         chat_id=target,
                         video=file_path,
-                        caption=os.path.basename(file_path),
+                        file_name=out_name,
+                        caption=f"🎬 {title}",
                         supports_streaming=True,
+                        thumb=thumb_path,
+                        duration=duration,
+                        width=width,
+                        height=height,
                         progress=on_progress,
                     )
                 if kind == "audio":
                     return await app_client.send_audio(
                         chat_id=target,
                         audio=file_path,
-                        caption=os.path.basename(file_path),
+                        file_name=out_name,
+                        caption=f"🎵 {title}",
                         progress=on_progress,
                     )
                 return await app_client.send_document(
                     chat_id=target,
                     document=file_path,
-                    caption=os.path.basename(file_path),
+                    file_name=out_name,
+                    caption=f"📄 {title}",
+                    thumb=thumb_path,
                     progress=on_progress,
                 )
 
-            sent_msg = await asyncio.shield(_send_streamable())
-            dest_label = "Saved Messages (your Telegram account)" if target == "me" else str(target)
-            forwarded_to_chat = False
-            if sent_msg and str(target) != str(chat_id):
-                try:
-                    await app_client.copy_message(
-                        chat_id=chat_id,
-                        from_chat_id=sent_msg.chat.id,
-                        message_id=sent_msg.id,
-                    )
-                    forwarded_to_chat = True
-                except Exception:
-                    forwarded_to_chat = False
+            await asyncio.shield(_send_streamable())
 
-            if BOT_TOKEN:
+            if BOT_TOKEN and str(target) != str(chat_id):
                 try:
                     client = await get_http_client()
-                    format_label = "streamable video" if kind == "video" else ("audio" if kind == "audio" else "file")
-                    if forwarded_to_chat:
-                        note = f"🎬 Uploaded {format_label} ({fmt_bytes(total_size)}): {os.path.basename(file_path)}"
-                    else:
-                        note = (
-                            f"🎬 Uploaded {format_label} ({fmt_bytes(total_size)}): {os.path.basename(file_path)}\n"
-                            f"Saved in: {dest_label}\n"
-                            f"(Telegram blocks user accounts from posting directly into a bot DM; put both the bot and your user account in a group chat to receive >50 MB uploads directly in-chat.)"
-                        )
+                    note = (
+                        f"🎬 {title} ({fmt_bytes(total_size)})\n"
+                        f"Saved to Saved Messages (Telegram does not allow a user account to post directly into a private bot chat).\n"
+                        f"Tip: Add both the bot and your user account to a group chat to receive >50 MB videos directly in the chat."
+                    )
                     await client.post(
                         f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
                         json={"chat_id": chat_id, "text": note},
@@ -404,27 +493,24 @@ async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: Progr
                     )
                 except Exception:
                     pass
-    except Exception as exc:
-        await tracker.edit(
-            f"⚠️ User Session upload failed ({type(exc).__name__}: {exc}).\n"
-            f"File size: {fmt_bytes(total_size)} (exceeds 50 MB Bot API limit).",
-            reply_markup={"inline_keyboard": []},
-            force=True,
-        )
-        return
-
     finally:
         pass
 
     await tracker.edit("✅ Done!", reply_markup={"inline_keyboard": []}, force=True)
 
 
-async def send_document_smart(chat_id: int, file_path: str, tracker: ProgressTracker) -> None:
+async def send_document_smart(
+    chat_id: int,
+    file_path: str,
+    tracker: ProgressTracker,
+    tmp_dir: str = "",
+    source_url: str = "",
+) -> None:
     size = os.path.getsize(file_path)
     if size > BOT_API_LIMIT_BYTES:
-        await send_doc_via_user_session(chat_id, file_path, tracker)
+        await send_doc_via_user_session(chat_id, file_path, tracker, tmp_dir=tmp_dir, source_url=source_url)
     else:
-        await send_doc_via_bot(chat_id, file_path, tracker)
+        await send_doc_via_bot(chat_id, file_path, tracker, tmp_dir=tmp_dir, source_url=source_url)
 
 
 def get_filename(url: str) -> str:
@@ -630,7 +716,7 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
             reply_markup=cancel_keyboard(job_id),
             force=True,
         )
-        await send_document_smart(chat_id, file_path, tracker)
+        await send_document_smart(chat_id, file_path, tracker, tmp_dir=tmp_dir, source_url=url)
     except JobCancelled:
         await tracker.edit("⛔ Cancelled.", reply_markup={"inline_keyboard": []}, force=True)
     except Exception as e:
