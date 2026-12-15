@@ -1359,8 +1359,7 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
     except Exception as e:
         import traceback
         tb_tail = "".join(traceback.format_exc().splitlines()[-3:])[:350]
-        await tracker.edit(f"❌ Error: {e}
-{tb_tail}", reply_markup={"inline_keyboard": []}, force=True)
+        await tracker.edit(f"❌ Error: {e}\n{tb_tail}", reply_markup={"inline_keyboard": []}, force=True)
     finally:
         ACTIVE_JOBS.pop(job_id, None)
         shutil.rmtree(tmp_dir, ignore_errors=True)
