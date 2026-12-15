@@ -341,71 +341,69 @@ async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: Progr
     )
 
     try:
-        await app_client.connect()
-        try:
-            await app_client.get_me()
-        except Exception:
-            pass
-        if tracker.is_cancelled():
-            raise JobCancelled()
-        target = await _resolve_user_target(app_client, chat_id)
+        async with app_client:
+            if not getattr(app_client, "me", None):
+                app_client.me = await app_client.get_me()
+            if tracker.is_cancelled():
+                raise JobCancelled()
+            target = await _resolve_user_target(app_client, chat_id)
 
-        async def _send_streamable():
-            if kind == "video":
-                return await app_client.send_video(
-                    chat_id=target,
-                    video=file_path,
-                    caption=os.path.basename(file_path),
-                    supports_streaming=True,
-                    progress=on_progress,
-                )
-            if kind == "audio":
-                return await app_client.send_audio(
-                    chat_id=target,
-                    audio=file_path,
-                    caption=os.path.basename(file_path),
-                    progress=on_progress,
-                )
-            return await app_client.send_document(
-                chat_id=target,
-                document=file_path,
-                caption=os.path.basename(file_path),
-                progress=on_progress,
-            )
-
-        sent_msg = await asyncio.shield(_send_streamable())
-        dest_label = "Saved Messages (your Telegram account)" if target == "me" else str(target)
-        forwarded_to_chat = False
-        if sent_msg and str(target) != str(chat_id):
-            try:
-                await app_client.copy_message(
-                    chat_id=chat_id,
-                    from_chat_id=sent_msg.chat.id,
-                    message_id=sent_msg.id,
-                )
-                forwarded_to_chat = True
-            except Exception:
-                forwarded_to_chat = False
-
-        if BOT_TOKEN:
-            try:
-                client = await get_http_client()
-                format_label = "streamable video" if kind == "video" else ("audio" if kind == "audio" else "file")
-                if forwarded_to_chat:
-                    note = f"🎬 Uploaded {format_label} ({fmt_bytes(total_size)}): {os.path.basename(file_path)}"
-                else:
-                    note = (
-                        f"🎬 Uploaded {format_label} ({fmt_bytes(total_size)}): {os.path.basename(file_path)}\n"
-                        f"Saved in: {dest_label}\n"
-                        f"(Telegram blocks user accounts from posting directly into a bot DM; put both the bot and your user account in a group chat to receive >50 MB uploads directly in-chat.)"
+            async def _send_streamable():
+                if kind == "video":
+                    return await app_client.send_video(
+                        chat_id=target,
+                        video=file_path,
+                        caption=os.path.basename(file_path),
+                        supports_streaming=True,
+                        progress=on_progress,
                     )
-                await client.post(
-                    f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-                    json={"chat_id": chat_id, "text": note},
-                    timeout=10.0,
+                if kind == "audio":
+                    return await app_client.send_audio(
+                        chat_id=target,
+                        audio=file_path,
+                        caption=os.path.basename(file_path),
+                        progress=on_progress,
+                    )
+                return await app_client.send_document(
+                    chat_id=target,
+                    document=file_path,
+                    caption=os.path.basename(file_path),
+                    progress=on_progress,
                 )
-            except Exception:
-                pass
+
+            sent_msg = await asyncio.shield(_send_streamable())
+            dest_label = "Saved Messages (your Telegram account)" if target == "me" else str(target)
+            forwarded_to_chat = False
+            if sent_msg and str(target) != str(chat_id):
+                try:
+                    await app_client.copy_message(
+                        chat_id=chat_id,
+                        from_chat_id=sent_msg.chat.id,
+                        message_id=sent_msg.id,
+                    )
+                    forwarded_to_chat = True
+                except Exception:
+                    forwarded_to_chat = False
+
+            if BOT_TOKEN:
+                try:
+                    client = await get_http_client()
+                    format_label = "streamable video" if kind == "video" else ("audio" if kind == "audio" else "file")
+                    if forwarded_to_chat:
+                        note = f"🎬 Uploaded {format_label} ({fmt_bytes(total_size)}): {os.path.basename(file_path)}"
+                    else:
+                        note = (
+                            f"🎬 Uploaded {format_label} ({fmt_bytes(total_size)}): {os.path.basename(file_path)}\n"
+                            f"Saved in: {dest_label}\n"
+                            f"(Telegram blocks user accounts from posting directly into a bot DM; put both the bot and your user account in a group chat to receive >50 MB uploads directly in-chat.)"
+                        )
+                    await client.post(
+                        f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+                        json={"chat_id": chat_id, "text": note},
+                        timeout=10.0,
+                    )
+                except Exception:
+                    pass
     except Exception as exc:
         await tracker.edit(
             f"⚠️ User Session upload failed ({type(exc).__name__}: {exc}).\n"
@@ -414,12 +412,9 @@ async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: Progr
             force=True,
         )
         return
+
     finally:
-        try:
-            if app_client.is_connected:
-                await app_client.disconnect()
-        except Exception:
-            pass
+        pass
 
     await tracker.edit("✅ Done!", reply_markup={"inline_keyboard": []}, force=True)
 
