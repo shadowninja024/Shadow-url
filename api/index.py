@@ -44,7 +44,7 @@ async def _estimate_link_bytes(url: str) -> int:
         if origin:
             headers["Referer"] = origin
         try:
-            total_bytes, _ = await asyncio.wait_for(_probe_remote_file(url, headers), timeout=4.0)
+            total_bytes, _ = await asyncio.wait_for(_probe_remote_file(url, headers), timeout=1.5)
             if total_bytes > 0:
                 return total_bytes
         except Exception:
