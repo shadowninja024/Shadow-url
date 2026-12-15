@@ -1,6 +1,6 @@
 fastapi
-uvicorn
-pyrofork
-tgcrypto
 httpx
-yt-dlp[default]
+pyrogram
+yt-dlp
+Pillow
+opencv-python-headless
