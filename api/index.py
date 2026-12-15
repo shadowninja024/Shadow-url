@@ -1188,6 +1188,11 @@ def _is_bunkr_url(url: str) -> bool:
         return False
 
 
+def _is_bunkr_album_url(url: str) -> bool:
+    path = (urlparse(url).path or "").lower()
+    return "/a/" in path
+
+
 def _is_thumb_or_image_url(url_str: str) -> bool:
     low = (url_str or "").lower()
     ext = os.path.splitext(urlparse(low).path or "")[1]
@@ -1198,20 +1203,77 @@ def _is_thumb_or_image_url(url_str: str) -> bool:
     return False
 
 
-def _extract_bunkr_media_urls(page_url: str, html_text: str, allow_images: bool = False) -> list[str]:
-    """Extracts direct video/file URLs from a Bunkr album or file page HTML, prioritizing videos over thumbnails."""
+async def _download_with_referer(url: str, path: str, referer_url: str, tracker: ProgressTracker) -> None:
+    start = time.monotonic()
+    downloaded = 0
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}/" if parsed.scheme and parsed.netloc else ""
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "*/*",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": referer_url or origin,
+    }
+    if origin:
+        headers["Origin"] = origin.rstrip("/")
+
+    client = await get_http_client()
+    async with client.stream("GET", url, headers=headers, follow_redirects=True, timeout=180.0) as res:
+        res.raise_for_status()
+        total = int(res.headers.get("content-length") or "0")
+        with open(path, "wb") as f:
+            async for chunk in res.aiter_bytes(chunk_size=1024 * 1024):
+                if tracker.is_cancelled():
+                    raise JobCancelled()
+                if chunk:
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    speed = downloaded / max(time.monotonic() - start, 0.05)
+                    pct = (downloaded / total * 100.0) if total > 0 else 0.0
+                    await tracker.edit(
+                        tracker.render("⬇️ Downloading Bunkr...", pct, speed, downloaded, total),
+                        reply_markup=cancel_keyboard(tracker.job_id),
+                    )
+
+
+def _extract_bunkr_item_pages(album_url: str, html_text: str) -> list[str]:
+    """Mirrors `extract_all_album_item_pages`: extracts /f/ item page URLs from an album page."""
     from urllib.parse import urljoin
-    video_or_file: list[str] = []
-    fallback_imgs: list[str] = []
+    pages: list[str] = []
     seen: set[str] = set()
+    try:
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(html_text, "html.parser")
+        for a in soup.find_all("a", href=True):
+            full_href = urljoin(album_url, str(a["href"])).split("#", 1)[0]
+            if "/f/" in full_href and full_href not in seen:
+                seen.add(full_href)
+                pages.append(full_href)
+    except Exception:
+        pass
+    for m in re.findall(r"""https?://[^\s"'<>]+/f/[^\s"'<>]+""", html_text):
+        clean = m.replace("&amp;", "&").split("#", 1)[0]
+        if clean not in seen:
+            seen.add(clean)
+            pages.append(clean)
+    return pages
 
+
+def _extract_bunkr_download_links(page_url: str, html_text: str) -> list[str]:
+    """Extracts direct video/download links from a single Bunkr item page."""
+    from urllib.parse import urljoin
+    candidates: list[str] = []
+    seen: set[str] = set()
     primary_exts = VIDEO_EXTS | AUDIO_EXTS | {".zip", ".rar", ".7z", ".pdf", ".m3u8", ".mpd"}
-    image_exts = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 
-    def add_candidate(raw: str, from_video_tag: bool = False) -> None:
+    def add_link(raw: str, force_media: bool = False) -> None:
         if not raw:
             return
-        clean = raw.strip().strip("\"'").replace("&amp;", "&").replace("\/", "/")
+        clean = raw.strip().strip("\"'").replace("&amp;", "&").replace("\\/", "/")
         if clean.startswith("//"):
             clean = "https:" + clean
         full = urljoin(page_url, clean)
@@ -1220,19 +1282,13 @@ def _extract_bunkr_media_urls(page_url: str, html_text: str, allow_images: bool 
             return
         if full in seen:
             return
-
         ext = os.path.splitext(parsed.path or "")[1].lower()
         low = full.lower()
-
-        if from_video_tag or ext in primary_exts or "/d/" in low or "get.bunkr" in low:
-            if not _is_thumb_or_image_url(full) or from_video_tag:
-                seen.add(full)
-                video_or_file.append(full)
-                return
-
-        if allow_images and ext in image_exts and not _is_thumb_or_image_url(full):
+        if _is_thumb_or_image_url(full) and not force_media:
+            return
+        if force_media or ext in primary_exts or "/d/" in low or "get.bunkr" in low:
             seen.add(full)
-            fallback_imgs.append(full)
+            candidates.append(full)
 
     try:
         from bs4 import BeautifulSoup
@@ -1241,29 +1297,26 @@ def _extract_bunkr_media_urls(page_url: str, html_text: str, allow_images: bool 
             for attr in ("src", "data-src"):
                 val = tag.get(attr)
                 if val:
-                    add_candidate(str(val), from_video_tag=True)
+                    add_link(str(val), force_media=True)
         for tag in soup.find_all(["a", "source", "video"]):
-            for attr in ("href", "src", "data-src"):
+            for attr in ("href", "src", "data-src", "data-download"):
                 val = tag.get(attr)
                 if val:
-                    add_candidate(str(val), from_video_tag=False)
-        if allow_images and not video_or_file:
-            for tag in soup.find_all("img"):
-                for attr in ("src", "data-src"):
-                    val = tag.get(attr)
-                    if val:
-                        add_candidate(str(val), from_video_tag=False)
+                    add_link(str(val), force_media=False)
     except Exception:
         pass
 
     for m in re.findall(r"""https?://[^\s"'<>]+""", html_text):
-        add_candidate(m, from_video_tag=False)
+        add_link(m, force_media=False)
 
-    return video_or_file if video_or_file else fallback_imgs
+    return candidates
 
 
-async def _resolve_bunkr_targets(url: str) -> list[str]:
-    """Resolves a Bunkr album or single file page URL into direct download URLs."""
+async def _resolve_bunkr_targets(url: str) -> list[tuple[str, str]]:
+    """
+    Mirrors downloader.py's album vs single-item resolution:
+    returns list of `(media_url, referer_page_url)`.
+    """
     parsed = urlparse(url)
     origin = f"{parsed.scheme}://{parsed.netloc}/" if parsed.scheme and parsed.netloc else ""
     headers = {
@@ -1283,41 +1336,36 @@ async def _resolve_bunkr_targets(url: str) -> list[str]:
     res.raise_for_status()
     content_type = (res.headers.get("content-type") or "").lower()
     if "text/html" not in content_type and len(res.content or b"") > 0:
-        # Already a direct file response
-        return [url]
+        return [(url, origin or url)]
 
     html_text = res.text or ""
-    # If this is an album page (/a/...), collect file page links (/f/...) and direct media links
-    file_page_links: list[str] = []
-    seen_pages: set[str] = set()
-    try:
-        from bs4 import BeautifulSoup
-        from urllib.parse import urljoin
-        soup = BeautifulSoup(html_text, "html.parser")
-        for a in soup.find_all("a", href=True):
-            full_href = urljoin(url, str(a["href"]))
-            if "/f/" in full_href and full_href not in seen_pages:
-                seen_pages.add(full_href)
-                file_page_links.append(full_href)
-    except Exception:
-        pass
+    resolved: list[tuple[str, str]] = []
+    seen_urls: set[str] = set()
 
-    direct_urls: list[str] = []
-    if file_page_links:
-        for fpage in file_page_links[:25]:
+    if _is_bunkr_album_url(url):
+        item_pages = _extract_bunkr_item_pages(url, html_text)
+        for fpage in item_pages[:25]:
             try:
-                fres = await client.get(fpage, headers=headers, follow_redirects=True, timeout=25.0)
+                fres = await client.get(
+                    fpage,
+                    headers={**headers, "Referer": url},
+                    follow_redirects=True,
+                    timeout=25.0,
+                )
                 fres.raise_for_status()
-                for cand in _extract_bunkr_media_urls(fpage, fres.text or "", allow_images=False):
-                    if cand not in direct_urls:
-                        direct_urls.append(cand)
+                for cand in _extract_bunkr_download_links(fpage, fres.text or ""):
+                    if cand not in seen_urls:
+                        seen_urls.add(cand)
+                        resolved.append((cand, fpage))
             except Exception:
                 continue
+    else:
+        for cand in _extract_bunkr_download_links(url, html_text):
+            if cand not in seen_urls:
+                seen_urls.add(cand)
+                resolved.append((cand, url))
 
-    if not direct_urls:
-        direct_urls = _extract_bunkr_media_urls(url, html_text, allow_images=False)
-
-    return direct_urls
+    return resolved
 
 
 async def handle_bunkr_url(chat_id: int, url: str) -> None:
@@ -1346,13 +1394,16 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
         if tracker.is_cancelled():
             raise JobCancelled()
         if not targets:
-            raise RuntimeError("No video/download links found (Bunkr pages often load or decrypt video URLs via JavaScript, so plain HTML scraping only sees thumbnails).")
+            raise RuntimeError(
+                "No direct video/download URL found in HTML. Paste `src/crawlers/crawler_utils.py` "
+                "and `src/downloaders/album_downloader.py` from Lysagxra/BunkrDownloader so we can port `get_download_info`."
+            )
 
         total_items = len(targets)
         await tracker.edit(f"📦 Found {total_items} Bunkr item(s). Starting...", reply_markup=cancel_keyboard(job_id), force=True)
 
         sent_count = 0
-        for idx, media_url in enumerate(targets, start=1):
+        for idx, (media_url, ref_url) in enumerate(targets, start=1):
             if tracker.is_cancelled():
                 raise JobCancelled()
             raw_name = get_filename(media_url) or f"bunkr_{idx}.mp4"
@@ -1360,7 +1411,7 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                 raw_name = f"bunkr_{idx}.mp4"
             out_path = os.path.join(tmp_dir, f"{idx:02d}_{raw_name}")
             try:
-                await download_direct(media_url, out_path, tracker)
+                await _download_with_referer(media_url, out_path, ref_url, tracker)
                 if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
                     continue
                 fsize = os.path.getsize(out_path)
