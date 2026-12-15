@@ -521,10 +521,10 @@ async def send_doc_via_user_session(
                         file_name=out_name,
                         caption=f"🎬 {title}",
                         supports_streaming=True,
-                        thumb=thumb_path,
-                        duration=duration,
-                        width=width,
-                        height=height,
+                        thumb=thumb_path if (thumb_path and os.path.exists(thumb_path)) else None,
+                        duration=duration if duration > 0 else None,
+                        width=width if width > 0 else None,
+                        height=height if height > 0 else None,
                         progress=on_progress,
                     )
                 if kind == "audio":
