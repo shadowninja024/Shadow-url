@@ -4,3 +4,4 @@ pyrogram
 yt-dlp
 Pillow
 opencv-python-headless
+beautifulsoup4 (bs4 )
