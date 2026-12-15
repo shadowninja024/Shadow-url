@@ -7,13 +7,6 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import FastAPI, Request
 
-try:
-    asyncio.get_event_loop()
-except RuntimeError:
-    asyncio.set_event_loop(asyncio.new_event_loop())
-
-from pyrofork import Client
-
 app = FastAPI()
 
 API_ID = int((os.environ.get("TELEGRAM_API") or "0").strip() or "0")
@@ -77,14 +70,21 @@ async def handle_url(chat_id: int, url: str) -> None:
         await download_file(url, file_path)
         await send_msg(chat_id, "Uploading via user session...")
 
-        user = Client(
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+
+        from pyrofork import Client
+
+        async with Client(
             name="shadow_user",
             api_id=API_ID,
             api_hash=API_HASH,
             session_string=USER_SESSION_STRING,
             in_memory=True,
-        )
-        async with user:
+        ) as user:
             await user.send_document(
                 chat_id=chat_id,
                 document=file_path,
