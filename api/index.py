@@ -102,6 +102,17 @@ def has_ffmpeg() -> bool:
     return shutil.which("ffmpeg") is not None
 
 
+class _QuietYTDLPLogger:
+    def debug(self, msg: str) -> None:
+        pass
+
+    def warning(self, msg: str) -> None:
+        pass
+
+    def error(self, msg: str) -> None:
+        pass
+
+
 def build_ytdlp_opts(clients: list[str] | None = None, cookie_path: str | None = None) -> dict:
     opts: dict = {
         "noplaylist": True,
@@ -115,6 +126,7 @@ def build_ytdlp_opts(clients: list[str] | None = None, cookie_path: str | None =
         opts["extractor_args"] = {"youtube": {"player_client": clients}}
     if YTDLP_PROXY:
         opts["proxy"] = YTDLP_PROXY
+    opts["logger"] = _QuietYTDLPLogger()
     return opts
 
 
@@ -1807,7 +1819,7 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
         if origin:
             probe_headers["Referer"] = origin
         total_bytes, supports_ranges = await _probe_remote_file(url, probe_headers)
-        if total_bytes > LARGE_FILE_THRESHOLD_BYTES and supports_ranges:
+        if total_bytes > LARGE_FILE_THRESHOLD_BYTES:
             await handle_large_direct_url(chat_id, url, total_bytes, probe_headers)
             return
 
