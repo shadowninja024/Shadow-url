@@ -102,17 +102,6 @@ def has_ffmpeg() -> bool:
     return shutil.which("ffmpeg") is not None
 
 
-class _QuietYTDLPLogger:
-    def debug(self, msg: str) -> None:
-        pass
-
-    def warning(self, msg: str) -> None:
-        pass
-
-    def error(self, msg: str) -> None:
-        pass
-
-
 def build_ytdlp_opts(clients: list[str] | None = None, cookie_path: str | None = None) -> dict:
     opts: dict = {
         "noplaylist": True,
@@ -126,7 +115,6 @@ def build_ytdlp_opts(clients: list[str] | None = None, cookie_path: str | None =
         opts["extractor_args"] = {"youtube": {"player_client": clients}}
     if YTDLP_PROXY:
         opts["proxy"] = YTDLP_PROXY
-    opts["logger"] = _QuietYTDLPLogger()
     return opts
 
 
@@ -881,202 +869,6 @@ def missing_vars() -> list[str]:
     return missing
 
 
-LARGE_FILE_THRESHOLD_BYTES = 400 * 1024 * 1024
-LARGE_CHUNK_BYTES = 300 * 1024 * 1024
-
-
-async def _probe_remote_file(url: str, headers: dict[str, str]) -> tuple[int, bool]:
-    """Returns (total_bytes, supports_byte_ranges) via HEAD or 1-byte Range GET probe."""
-    total_bytes = 0
-    accept_ranges = ""
-    client = await get_http_client()
-
-    try:
-        head_res = await client.head(url, headers=headers, follow_redirects=True, timeout=10.0)
-        if head_res.status_code < 400:
-            total_bytes = int(head_res.headers.get("content-length") or "0")
-            accept_ranges = (head_res.headers.get("accept-ranges") or "").lower()
-    except Exception:
-        pass
-
-    if total_bytes <= 0 or not accept_ranges:
-        probe_headers = {**headers, "Range": "bytes=0-0"}
-        try:
-            async with client.stream("GET", url, headers=probe_headers, follow_redirects=True, timeout=12.0) as res:
-                if res.status_code == 206:
-                    cr = res.headers.get("content-range") or ""
-                    if "/" in cr:
-                        tail = cr.rsplit("/", 1)[1].strip()
-                        if tail.isdigit():
-                            total_bytes = int(tail)
-                    accept_ranges = "bytes"
-                elif res.status_code < 400 and total_bytes <= 0:
-                    total_bytes = int(res.headers.get("content-length") or "0")
-        except Exception:
-            pass
-
-    supports_ranges = "bytes" in accept_ranges
-    return total_bytes, supports_ranges
-
-
-async def _download_byte_range(
-    url: str,
-    part_path: str,
-    start_byte: int,
-    end_byte: int,
-    total_file_bytes: int,
-    overall_done_before: int,
-    part_idx: int,
-    total_parts: int,
-    headers: dict[str, str],
-    tracker: ProgressTracker,
-    label_prefix: str = "⬇️",
-) -> int:
-    """Downloads [start_byte..end_byte] inclusive to part_path and returns bytes written."""
-    req_headers = {**headers, "Range": f"bytes={start_byte}-{end_byte}"}
-    start_t = time.monotonic()
-    written = 0
-    client = await get_http_client()
-
-    async with client.stream("GET", url, headers=req_headers, follow_redirects=True, timeout=180.0) as res:
-        res.raise_for_status()
-        if start_byte > 0 and res.status_code != 206:
-            raise RuntimeError(f"Server ignored Range request (status {res.status_code}) for part {part_idx}/{total_parts}.")
-        with open(part_path, "wb") as f_out:
-            async for chunk in res.aiter_bytes(chunk_size=1024 * 1024):
-                if tracker.is_cancelled():
-                    raise JobCancelled()
-                if chunk:
-                    f_out.write(chunk)
-                    written += len(chunk)
-                    done_so_far = overall_done_before + written
-                    speed = written / max(time.monotonic() - start_t, 0.05)
-                    pct = (done_so_far / total_file_bytes * 100.0) if total_file_bytes > 0 else 0.0
-                    await tracker.edit(
-                        tracker.render(f"{label_prefix} Part {part_idx}/{total_parts}...", pct, speed, done_so_far, total_file_bytes),
-                        reply_markup=cancel_keyboard(tracker.job_id),
-                    )
-    return written
-
-
-async def _run_chunked_large_download(
-    chat_id: int,
-    url: str,
-    total_bytes: int,
-    headers: dict[str, str],
-    tracker: ProgressTracker,
-    tmp_dir: str,
-    suggested_name: str = "",
-    item_prefix: str = "",
-    webpage_url: str = "",
-) -> int:
-    """Downloads >400 MB files in ~300 MB slices, uploads each slice, and deletes it immediately."""
-    ranges: list[tuple[int, int]] = []
-    cursor = 0
-    while cursor < total_bytes:
-        end = min(cursor + LARGE_CHUNK_BYTES - 1, total_bytes - 1)
-        ranges.append((cursor, end))
-        cursor = end + 1
-
-    total_parts = len(ranges)
-    base_name = suggested_name or get_filename(url)
-    _, ext = os.path.splitext(base_name)
-    if not ext:
-        ext = ".mp4" if "bunkr" in url.lower() else ".bin"
-    clean_stem = _friendly_title(base_name, url)
-    prefix_tag = f"{item_prefix} " if item_prefix else ""
-
-    overall_done = 0
-    sent_parts = 0
-
-    for idx, (r_start, r_end) in enumerate(ranges, start=1):
-        if tracker.is_cancelled():
-            raise JobCancelled()
-
-        part_filename = f"{clean_stem}.part{idx:02d}of{total_parts:02d}{ext}"
-        part_path = os.path.join(tmp_dir, part_filename)
-        try:
-            written = await _download_byte_range(
-                url=url,
-                part_path=part_path,
-                start_byte=r_start,
-                end_byte=r_end,
-                total_file_bytes=total_bytes,
-                overall_done_before=overall_done,
-                part_idx=idx,
-                total_parts=total_parts,
-                headers=headers,
-                tracker=tracker,
-                label_prefix=f"⬇️ {prefix_tag}".strip(),
-            )
-            overall_done += written
-
-            if not os.path.exists(part_path) or os.path.getsize(part_path) == 0:
-                raise RuntimeError(f"Part {idx}/{total_parts} downloaded empty.")
-
-            fsize = os.path.getsize(part_path)
-            stage = "⬆️ Uploading Part (User Session)..." if fsize > BOT_API_LIMIT_BYTES else "⬆️ Uploading Part..."
-            await tracker.edit(
-                tracker.render(f"{stage} {prefix_tag}[{idx}/{total_parts}]".strip(), 0.0, 0.0, 0, fsize),
-                reply_markup=cancel_keyboard(tracker.job_id),
-                force=True,
-            )
-            await send_document_smart(
-                chat_id,
-                part_path,
-                tracker,
-                tmp_dir=tmp_dir,
-                source_url=url,
-                meta={"title": f"{clean_stem} (Part {idx}/{total_parts})", "webpage_url": webpage_url or url},
-            )
-            sent_parts += 1
-        finally:
-            try:
-                if os.path.exists(part_path):
-                    os.remove(part_path)
-            except Exception:
-                pass
-
-    return sent_parts
-
-
-async def handle_large_direct_url(chat_id: int, url: str, total_bytes: int, headers: dict[str, str]) -> None:
-    job_id = uuid.uuid4().hex[:10]
-    ACTIVE_JOBS[job_id] = {"cancelled": False, "chat_id": chat_id, "url": url}
-    loop = asyncio.get_running_loop()
-    msg_id = await send_status_msg(
-        chat_id,
-        f"📦 Large file ({fmt_bytes(total_bytes)}) > 400 MB. Preparing ~300 MB parts...",
-        reply_markup=cancel_keyboard(job_id),
-    )
-    tracker = ProgressTracker(chat_id, msg_id, job_id, loop)
-    tmp_dir = tempfile.mkdtemp(prefix="shadow_large_")
-
-    try:
-        sent_parts = await _run_chunked_large_download(
-            chat_id=chat_id,
-            url=url,
-            total_bytes=total_bytes,
-            headers=headers,
-            tracker=tracker,
-            tmp_dir=tmp_dir,
-            webpage_url=url,
-        )
-        await tracker.edit(
-            f"✅ Sent all {sent_parts} part(s) ({fmt_bytes(total_bytes)})!",
-            reply_markup={"inline_keyboard": []},
-            force=True,
-        )
-    except JobCancelled:
-        await tracker.edit("⛔ Cancelled.", reply_markup={"inline_keyboard": []}, force=True)
-    except Exception as e:
-        import traceback
-        tb_tail = "".join(traceback.format_exc().splitlines()[-3:])[:350]
-        await tracker.edit(f"❌ Error: {e}\n{tb_tail}", reply_markup={"inline_keyboard": []}, force=True)
-    finally:
-        ACTIVE_JOBS.pop(job_id, None)
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-
 async def download_direct(url: str, path: str, tracker: ProgressTracker) -> None:
     start = time.monotonic()
     downloaded = 0
@@ -1389,8 +1181,11 @@ async def handle_unzip_url(chat_id: int, url: str) -> None:
 
 
 from pathlib import PurePosixPath
-from urllib.parse import urlparse, urljoin, urlunparse
+from urllib.parse import urljoin, urlunparse
 from bs4 import BeautifulSoup
+
+from pathlib import PurePosixPath
+from urllib.parse import urlparse, urljoin, urlunparse
 
 
 BUNKR_SIGN_API = "https://glb-apisign.cdn.cr/sign"
@@ -1696,33 +1491,17 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
             raw_name = item["filename"] or get_filename(media_url) or f"bunkr_{idx}.mp4"
             if "." not in os.path.basename(raw_name):
                 raw_name = f"{raw_name}.mp4"
-            dl_headers = {
-                **DEFAULT_HEADERS,
-                "Accept": "*/*",
-                "Accept-Language": "en-US,en;q=0.9",
-                "Connection": "keep-alive",
-                "Referer": ref_url or BUNKR_DOWNLOAD_REFERER,
-            }
             out_path = os.path.join(tmp_dir, f"{idx:02d}_{raw_name}")
             try:
-                remote_bytes, supports_ranges = await _probe_remote_file(media_url, dl_headers)
-                if remote_bytes > LARGE_FILE_THRESHOLD_BYTES and supports_ranges:
-                    await _run_chunked_large_download(
-                        chat_id=chat_id,
-                        url=media_url,
-                        total_bytes=remote_bytes,
-                        headers=dl_headers,
-                        tracker=tracker,
-                        tmp_dir=tmp_dir,
-                        suggested_name=raw_name,
-                        item_prefix=f"[{idx}/{total_items}]",
-                        webpage_url=url,
-                    )
-                    sent_count += 1
-                    continue
-
                 start_dl = time.monotonic()
                 downloaded = 0
+                dl_headers = {
+                    **DEFAULT_HEADERS,
+                    "Accept": "*/*",
+                    "Accept-Language": "en-US,en;q=0.9",
+                    "Connection": "keep-alive",
+                    "Referer": ref_url or BUNKR_DOWNLOAD_REFERER,
+                }
                 client = await get_http_client()
                 async with client.stream("GET", media_url, headers=dl_headers, follow_redirects=True, timeout=180.0) as res:
                     res.raise_for_status()
@@ -1763,12 +1542,6 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                 raise
             except Exception:
                 continue
-            finally:
-                try:
-                    if os.path.exists(out_path):
-                        os.remove(out_path)
-                except Exception:
-                    pass
 
         if sent_count == 0:
             raise RuntimeError("Could not download or send any files from the Bunkr URL.")
@@ -1798,30 +1571,6 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
     if has_active_job_for_url(chat_id, url):
         await send_status_msg(chat_id, "⏳ Already processing this link.")
         return
-
-    if _is_bunkr_url(url):
-        await handle_bunkr_url(chat_id, url)
-        return
-
-    path_ext = os.path.splitext(urlparse(url).path or "")[1].lower()
-    if path_ext and path_ext not in {".html", ".htm", ".php", ".asp", ".aspx"}:
-        parsed = urlparse(url)
-        origin = f"{parsed.scheme}://{parsed.netloc}/" if parsed.scheme and parsed.netloc else ""
-        probe_headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/131.0.0.0 Safari/537.36"
-            ),
-            "Accept": "*/*",
-            "Accept-Language": "en-US,en;q=0.9",
-        }
-        if origin:
-            probe_headers["Referer"] = origin
-        total_bytes, supports_ranges = await _probe_remote_file(url, probe_headers)
-        if total_bytes > LARGE_FILE_THRESHOLD_BYTES:
-            await handle_large_direct_url(chat_id, url, total_bytes, probe_headers)
-            return
 
     job_id = uuid.uuid4().hex[:10]
     ACTIVE_JOBS[job_id] = {"cancelled": False, "chat_id": chat_id, "url": url}
