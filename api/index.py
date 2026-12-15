@@ -21,23 +21,25 @@ YTDLP_PROXY = (os.environ.get("YTDLP_PROXY") or "").strip()
 YT_COOKIES = os.environ.get("YT_COOKIES") or ""
 
 DEFAULT_MAX_1080P_FORMAT = (
-    "best[height<=1080][ext=mp4]/"
-    "best[height<=1080]/"
-    "bestvideo[height<=1080]+bestaudio/"
-    "best[ext=mp4]/"
-    "best"
+    "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/"
+    "b[height<=1080][ext=mp4]/"
+    "bv*[height<=1080]+ba/"
+    "b[height<=1080]/"
+    "bv*[height<=1080]/"
+    "bv*+ba/b/best"
 )
 
 FALLBACK_FORMATS = [
-    "best[height<=1080]/best",
-    "bestvideo[height<=1080]/bestvideo/bestaudio/best",
+    "b[height<=1080]/bv*[height<=1080]+ba/bv*[height<=1080]/ba/b",
+    "bv*+ba/b",
     "best",
 ]
 
 PLAYER_CLIENT_ATTEMPTS = [
+    ["mweb", "web"],
     ["web_safari", "mweb"],
-    ["default", "mweb"],
-    ["web"],
+    ["tv", "mweb"],
+    ["default"],
 ]
 
 # Tracks active jobs in warm container memory: job_id -> {"cancelled": bool}
