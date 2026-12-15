@@ -515,18 +515,23 @@ async def send_doc_via_user_session(
 
             async def _send_streamable():
                 if kind == "video":
-                    return await app_client.send_video(
-                        chat_id=target,
-                        video=file_path,
-                        file_name=out_name,
-                        caption=f"🎬 {title}",
-                        supports_streaming=True,
-                        thumb=thumb_path if (thumb_path and os.path.exists(thumb_path)) else None,
-                        duration=duration if duration > 0 else None,
-                        width=width if width > 0 else None,
-                        height=height if height > 0 else None,
-                        progress=on_progress,
-                    )
+                    vid_kwargs: dict = {
+                        "chat_id": target,
+                        "video": file_path,
+                        "file_name": out_name,
+                        "caption": f"🎬 {title}",
+                        "supports_streaming": True,
+                        "progress": on_progress,
+                    }
+                    if thumb_path and os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 0:
+                        vid_kwargs["thumb"] = thumb_path
+                    if duration > 0:
+                        vid_kwargs["duration"] = int(duration)
+                    if width > 0:
+                        vid_kwargs["width"] = int(width)
+                    if height > 0:
+                        vid_kwargs["height"] = int(height)
+                    return await app_client.send_video(**vid_kwargs)
                 if kind == "audio":
                     return await app_client.send_audio(
                         chat_id=target,
@@ -788,7 +793,9 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
     except JobCancelled:
         await tracker.edit("⛔ Cancelled.", reply_markup={"inline_keyboard": []}, force=True)
     except Exception as e:
-        await tracker.edit(f"❌ Error: {e}", reply_markup={"inline_keyboard": []}, force=True)
+        import traceback
+        tb_tail = "".join(traceback.format_exc().splitlines()[-3:])[:350]
+        await tracker.edit(f"❌ Error: {e}\n{tb_tail}", reply_markup={"inline_keyboard": []}, force=True)
     finally:
         ACTIVE_JOBS.pop(job_id, None)
         shutil.rmtree(tmp_dir, ignore_errors=True)
