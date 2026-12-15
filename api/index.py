@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, Request
+from pyrogram import Client
 
 app = FastAPI()
 
@@ -19,6 +20,8 @@ USER_SESSION_STRING = (os.environ.get("USER_SESSION_STRING") or "").strip()
 OWNER_ID = int((os.environ.get("OWNER_ID") or "0").strip() or "0")
 YTDLP_PROXY = (os.environ.get("YTDLP_PROXY") or "").strip()
 YT_COOKIES = os.environ.get("YT_COOKIES") or ""
+
+BOT_API_LIMIT_BYTES = 50 * 1024 * 1024
 
 ANY_AVAILABLE_FORMAT = "bv*+ba/b/best"
 FALLBACK_FORMATS = [
@@ -226,6 +229,66 @@ async def send_doc_via_bot(chat_id: int, file_path: str, tracker: ProgressTracke
         reader.close()
 
 
+async def send_doc_via_user_session(chat_id: int, file_path: str, tracker: ProgressTracker) -> None:
+    if tracker.is_cancelled():
+        raise JobCancelled()
+    if not API_ID or not API_HASH or not USER_SESSION_STRING:
+        raise RuntimeError("Missing TELEGRAM_API, TELEGRAM_HASH, or USER_SESSION_STRING for user-session upload.")
+
+    total_size = os.path.getsize(file_path)
+    start_time = time.monotonic()
+    last_ui_update = 0.0
+
+    async def on_progress(current: int, total: int) -> None:
+        nonlocal last_ui_update
+        if tracker.is_cancelled():
+            raise JobCancelled()
+        now = time.monotonic()
+        if (now - last_ui_update) < 1.2 and current < total:
+            return
+        last_ui_update = now
+        eff_total = total if total > 0 else total_size
+        speed = current / max(now - start_time, 0.05)
+        pct = (current / eff_total * 100.0) if eff_total > 0 else 0.0
+        await tracker.edit(
+            tracker.render("⬆️ Uploading (User Session)...", pct, speed, current, eff_total),
+            reply_markup=cancel_keyboard(tracker.job_id),
+            force=True,
+        )
+
+    client = Client(
+        name=f"shadow_user_{uuid.uuid4().hex[:8]}",
+        api_id=API_ID,
+        api_hash=API_HASH,
+        session_string=USER_SESSION_STRING,
+        in_memory=True,
+        no_updates=True,
+    )
+    async with client:
+        if tracker.is_cancelled():
+            raise JobCancelled()
+        try:
+            await client.get_chat(chat_id)
+        except Exception:
+            pass
+        await client.send_document(
+            chat_id=chat_id,
+            document=file_path,
+            caption=os.path.basename(file_path),
+            progress=on_progress,
+        )
+
+    await tracker.edit("✅ Done!", reply_markup={"inline_keyboard": []}, force=True)
+
+
+async def send_document_smart(chat_id: int, file_path: str, tracker: ProgressTracker) -> None:
+    size = os.path.getsize(file_path)
+    if size > BOT_API_LIMIT_BYTES:
+        await send_doc_via_user_session(chat_id, file_path, tracker)
+    else:
+        await send_doc_via_bot(chat_id, file_path, tracker)
+
+
 def get_filename(url: str) -> str:
     return os.path.basename(urlparse(url).path) or "file.bin"
 
@@ -419,12 +482,13 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
             raise JobCancelled()
 
         size = os.path.getsize(file_path)
+        stage_label = "⬆️ Uploading (User Session)..." if size > BOT_API_LIMIT_BYTES else "⬆️ Uploading..."
         await tracker.edit(
-            tracker.render("⬆️ Uploading...", 0.0, 0.0, 0, size),
+            tracker.render(stage_label, 0.0, 0.0, 0, size),
             reply_markup=cancel_keyboard(job_id),
             force=True,
         )
-        await send_doc_via_bot(chat_id, file_path, tracker)
+        await send_document_smart(chat_id, file_path, tracker)
     except JobCancelled:
         await tracker.edit("⛔ Cancelled.", reply_markup={"inline_keyboard": []}, force=True)
     except Exception as e:
