@@ -2,6 +2,7 @@ import asyncio
 import zipfile
 import glob
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -1179,6 +1180,192 @@ async def handle_unzip_url(chat_id: int, url: str) -> None:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def _is_bunkr_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).netloc or "").lower()
+        return "bunkr" in host
+    except Exception:
+        return False
+
+
+def _extract_bunkr_media_urls(page_url: str, html_text: str) -> list[str]:
+    """Extracts direct media / file URLs from a Bunkr album or file page HTML."""
+    from urllib.parse import urljoin
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def add_candidate(raw: str) -> None:
+        if not raw:
+            return
+        clean = raw.strip().strip("\"'").replace("&amp;", "&")
+        if clean.startswith("//"):
+            clean = "https:" + clean
+        full = urljoin(page_url, clean)
+        parsed = urlparse(full)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return
+        ext = os.path.splitext(parsed.path or "")[1].lower()
+        media_exts = VIDEO_EXTS | AUDIO_EXTS | {".jpg", ".jpeg", ".png", ".webp", ".gif", ".zip", ".rar", ".7z", ".pdf"}
+        if ext in media_exts or any(k in full.lower() for k in ("/d/", "get.bunkr", "stream", "cdn")):
+            if full not in seen:
+                seen.add(full)
+                found.append(full)
+
+    try:
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(html_text, "html.parser")
+        for tag in soup.find_all(["video", "source", "img", "a"]):
+            for attr in ("src", "data-src", "href"):
+                val = tag.get(attr)
+                if val:
+                    add_candidate(str(val))
+    except Exception:
+        pass
+
+    for m in re.findall(r"""https?://[^\s"'<>]+""", html_text):
+        add_candidate(m)
+
+    return found
+
+
+async def _resolve_bunkr_targets(url: str) -> list[str]:
+    """Resolves a Bunkr album or single file page URL into direct download URLs."""
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}/" if parsed.scheme and parsed.netloc else ""
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    if origin:
+        headers["Referer"] = origin
+
+    client = await get_http_client()
+    res = await client.get(url, headers=headers, follow_redirects=True, timeout=30.0)
+    res.raise_for_status()
+    content_type = (res.headers.get("content-type") or "").lower()
+    if "text/html" not in content_type and len(res.content or b"") > 0:
+        # Already a direct file response
+        return [url]
+
+    html_text = res.text or ""
+    # If this is an album page (/a/...), collect file page links (/f/...) and direct media links
+    file_page_links: list[str] = []
+    seen_pages: set[str] = set()
+    try:
+        from bs4 import BeautifulSoup
+        from urllib.parse import urljoin
+        soup = BeautifulSoup(html_text, "html.parser")
+        for a in soup.find_all("a", href=True):
+            full_href = urljoin(url, str(a["href"]))
+            if "/f/" in full_href and full_href not in seen_pages:
+                seen_pages.add(full_href)
+                file_page_links.append(full_href)
+    except Exception:
+        pass
+
+    direct_urls: list[str] = []
+    if file_page_links:
+        for fpage in file_page_links[:25]:
+            try:
+                fres = await client.get(fpage, headers=headers, follow_redirects=True, timeout=25.0)
+                fres.raise_for_status()
+                for cand in _extract_bunkr_media_urls(fpage, fres.text or ""):
+                    if cand not in direct_urls:
+                        direct_urls.append(cand)
+            except Exception:
+                continue
+
+    if not direct_urls:
+        direct_urls = _extract_bunkr_media_urls(url, html_text)
+
+    return direct_urls
+
+
+async def handle_bunkr_url(chat_id: int, url: str) -> None:
+    missing = missing_vars()
+    if missing:
+        await send_status_msg(chat_id, f"Missing vars: {', '.join(missing)}")
+        return
+
+    if has_active_job_for_url(chat_id, url):
+        await send_status_msg(chat_id, "⏳ Already processing this link.")
+        return
+
+    job_id = uuid.uuid4().hex[:10]
+    ACTIVE_JOBS[job_id] = {"cancelled": False, "chat_id": chat_id, "url": url}
+    loop = asyncio.get_running_loop()
+    msg_id = await send_status_msg(
+        chat_id,
+        "🔎 Resolving Bunkr link...",
+        reply_markup=cancel_keyboard(job_id),
+    )
+    tracker = ProgressTracker(chat_id, msg_id, job_id, loop)
+    tmp_dir = tempfile.mkdtemp(prefix="shadow_bunkr_")
+
+    try:
+        targets = await _resolve_bunkr_targets(url)
+        if tracker.is_cancelled():
+            raise JobCancelled()
+        if not targets:
+            raise RuntimeError("No downloadable media links found on the Bunkr page (site may require JS or block cloud IPs).")
+
+        total_items = len(targets)
+        await tracker.edit(f"📦 Found {total_items} Bunkr item(s). Starting...", reply_markup=cancel_keyboard(job_id), force=True)
+
+        sent_count = 0
+        for idx, media_url in enumerate(targets, start=1):
+            if tracker.is_cancelled():
+                raise JobCancelled()
+            raw_name = get_filename(media_url) or f"bunkr_{idx}.mp4"
+            if "." not in os.path.basename(raw_name):
+                raw_name = f"bunkr_{idx}.mp4"
+            out_path = os.path.join(tmp_dir, f"{idx:02d}_{raw_name}")
+            try:
+                await download_direct(media_url, out_path, tracker)
+                if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
+                    continue
+                fsize = os.path.getsize(out_path)
+                stage = "⬆️ Uploading (User Session)..." if fsize > BOT_API_LIMIT_BYTES else "⬆️ Uploading..."
+                await tracker.edit(
+                    tracker.render(f"{stage} [{idx}/{total_items}]", 0.0, 0.0, 0, fsize),
+                    reply_markup=cancel_keyboard(job_id),
+                    force=True,
+                )
+                await send_document_smart(
+                    chat_id,
+                    out_path,
+                    tracker,
+                    tmp_dir=tmp_dir,
+                    source_url=media_url,
+                    meta={"title": os.path.splitext(raw_name)[0], "webpage_url": url},
+                )
+                sent_count += 1
+            except JobCancelled:
+                raise
+            except Exception:
+                continue
+
+        if sent_count == 0:
+            raise RuntimeError("Could not download or send any files from the Bunkr URL.")
+
+        await tracker.edit(f"✅ Sent {sent_count}/{total_items} file(s) from Bunkr!", reply_markup={"inline_keyboard": []}, force=True)
+    except JobCancelled:
+        await tracker.edit("⛔ Cancelled.", reply_markup={"inline_keyboard": []}, force=True)
+    except Exception as e:
+        import traceback
+        tb_tail = "".join(traceback.format_exc().splitlines()[-3:])[:350]
+        await tracker.edit(f"❌ Error: {e}
+{tb_tail}", reply_markup={"inline_keyboard": []}, force=True)
+    finally:
+        ACTIVE_JOBS.pop(job_id, None)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FORMAT) -> None:
     missing = missing_vars()
     if missing:
@@ -1303,6 +1490,8 @@ async def _process_webhook(request: Request):
     if text.startswith("http://") or text.startswith("https://"):
         if _is_zip_url(text):
             await handle_unzip_url(chat_id, text)
+        elif _is_bunkr_url(text):
+            await handle_bunkr_url(chat_id, text)
         else:
             await handle_url(chat_id, text, format_spec=ANY_AVAILABLE_FORMAT)
         return {"ok": True}
