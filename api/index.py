@@ -543,7 +543,7 @@ def _capture_manual_frame(file_path: str, thumb_path: str, probe_dur: int) -> bo
     ffmpeg_bin = shutil.which("ffmpeg")
     if ffmpeg_bin:
         import subprocess
-        for seek in ("00:00:01", "00:00:03", "00:00:00"):
+        for seek in ("00:00:01", "00:00:03", "00:00:05", "00:00:10", "00:00:00"):
             for args in (
                 [
                     ffmpeg_bin, "-y", "-ss", seek, "-i", file_path,
@@ -570,7 +570,7 @@ def _capture_manual_frame(file_path: str, thumb_path: str, probe_dur: int) -> bo
         import cv2
         cap = cv2.VideoCapture(file_path)
         if cap.isOpened():
-            for idx in (0, 15, 30, 60):
+            for idx in (0, 15, 30, 60, 120, 240):
                 cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
                 ok, frame = cap.read()
                 if ok and frame is not None and getattr(frame, "size", 0) > 0:
@@ -674,6 +674,67 @@ def _resolve_group_chat_id(chat_id: int) -> int:
         "Videos can only be uploaded to a group chat. Send the link inside a group chat or set UPLOAD_GROUP_ID (negative group chat ID)."
     )
 
+def _can_stream_video(file_path: str) -> bool:
+    """Checks whether a video file (especially a raw byte-range chunk) has a valid header/moov atom for streaming."""
+    try:
+        if not os.path.exists(file_path) or os.path.getsize(file_path) < 1024:
+            return False
+        ext = os.path.splitext(file_path)[1].lower()
+        with open(file_path, "rb") as f:
+            head = f.read(64)
+        if ext in {".mp4", ".m4v", ".mov"}:
+            # MP4/MOV typically has 'ftyp' or 'moov'/'mdat' box header; raw mid-file byte chunks often lack 'ftyp' at byte 4
+            if b"ftyp" not in head[:24] and b"moov" not in head[:32]:
+                return False
+        dur, w, h = _probe_video_meta(file_path)
+        if ext in {".mp4", ".m4v", ".mov"} and dur <= 0 and (w <= 0 or h <= 0):
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def _prepare_streamable_video(file_path: str, tmp_dir: str) -> tuple[str, bool]:
+    """
+    Returns (path_to_send, is_streamable_video).
+    If a video or chunk is already streamable, returns (file_path, True).
+    If ffmpeg is available, attempts faststream remux (-c copy + faststart).
+    If a raw byte-range chunk cannot be stream-played in Telegram's player, returns (file_path, False)
+    so it uploads cleanly as a downloadable file part instead of failing with 'App was unable to play this video'.
+    """
+    if _can_stream_video(file_path):
+        return file_path, True
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin and tmp_dir:
+        import subprocess
+        os.makedirs(tmp_dir, exist_ok=True)
+        remux_path = os.path.join(tmp_dir, "streamable_" + os.path.basename(file_path))
+        try:
+            res = subprocess.run(
+                [
+                    ffmpeg_bin, "-y", "-i", file_path,
+                    "-c", "copy", "-movflags", "+faststart",
+                    remux_path,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+            )
+            if res.returncode == 0 and os.path.exists(remux_path) and os.path.getsize(remux_path) > 1024:
+                if _can_stream_video(remux_path):
+                    return remux_path, True
+        except Exception:
+            pass
+        try:
+            if os.path.exists(remux_path):
+                os.remove(remux_path)
+        except Exception:
+            pass
+
+    return file_path, False
+
+
 async def send_doc_via_bot(
     chat_id: int,
     file_path: str,
@@ -685,18 +746,27 @@ async def send_doc_via_bot(
     if tracker.is_cancelled():
         raise JobCancelled()
     total_size = os.path.getsize(file_path)
-    kind = _media_kind(file_path)
-    target_chat_id = _resolve_group_chat_id(chat_id) if kind == "video" else chat_id
+    raw_kind = _media_kind(file_path)
+    eff_tmp_dir = tmp_dir or os.path.dirname(os.path.abspath(file_path)) or tempfile.gettempdir()
+    streamable_ok = True
+    if raw_kind == "video":
+        file_path, streamable_ok = await asyncio.to_thread(_prepare_streamable_video, file_path, eff_tmp_dir)
+        total_size = os.path.getsize(file_path)
+    kind = "video" if (raw_kind == "video" and streamable_ok) else ("document" if raw_kind == "video" else raw_kind)
+    target_chat_id = _resolve_group_chat_id(chat_id) if raw_kind == "video" else chat_id
     title = ((meta or {}).get("title") or _friendly_title(file_path, source_url)).strip()[:120]
     endpoint = "sendVideo" if kind == "video" else ("sendAudio" if kind == "audio" else "sendDocument")
     field_name = "video" if kind == "video" else ("audio" if kind == "audio" else "document")
 
     thumb_path, duration, width, height = (None, 0, 0, 0)
-    eff_tmp_dir = tmp_dir or os.path.dirname(os.path.abspath(file_path)) or tempfile.gettempdir()
-    if kind == "video" and eff_tmp_dir:
+    if raw_kind == "video" and eff_tmp_dir:
         os.makedirs(eff_tmp_dir, exist_ok=True)
-        remote_thumb = os.path.join(eff_tmp_dir, "remote_thumb.jpg")
-        thumb_path = await _download_remote_thumb(str((meta or {}).get("thumbnail") or ""), remote_thumb)
+        pre_thumb = os.path.join(eff_tmp_dir, "thumb.jpg")
+        if os.path.exists(pre_thumb) and 0 < os.path.getsize(pre_thumb) <= 195 * 1024:
+            thumb_path = pre_thumb
+        if not thumb_path:
+            remote_thumb = os.path.join(eff_tmp_dir, "remote_thumb.jpg")
+            thumb_path = await _download_remote_thumb(str((meta or {}).get("thumbnail") or ""), remote_thumb)
         if not thumb_path:
             thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, eff_tmp_dir, title, fmt_bytes(total_size))
         else:
@@ -784,7 +854,13 @@ async def send_doc_via_user_session(
         raise RuntimeError("Missing TELEGRAM_API, TELEGRAM_HASH, or USER_SESSION_STRING for user-session upload.")
 
     total_size = os.path.getsize(file_path)
-    kind = _media_kind(file_path)
+    raw_kind = _media_kind(file_path)
+    eff_tmp_dir = tmp_dir or os.path.dirname(os.path.abspath(file_path)) or tempfile.gettempdir()
+    streamable_ok = True
+    if raw_kind == "video":
+        file_path, streamable_ok = await asyncio.to_thread(_prepare_streamable_video, file_path, eff_tmp_dir)
+        total_size = os.path.getsize(file_path)
+    kind = "video" if (raw_kind == "video" and streamable_ok) else ("document" if raw_kind == "video" else raw_kind)
     title = ((meta or {}).get("title") or _friendly_title(file_path, source_url)).strip()[:120]
     safe_file_stem = _friendly_title(file_path, source_url)
     out_name = f"{safe_file_stem}{os.path.splitext(file_path)[1] or '.mp4'}"
@@ -792,11 +868,14 @@ async def send_doc_via_user_session(
     last_ui_update = 0.0
 
     thumb_path, duration, width, height = (None, 0, 0, 0)
-    eff_tmp_dir = tmp_dir or os.path.dirname(os.path.abspath(file_path)) or tempfile.gettempdir()
-    if kind == "video" and eff_tmp_dir:
+    if raw_kind == "video" and eff_tmp_dir:
         os.makedirs(eff_tmp_dir, exist_ok=True)
-        remote_thumb = os.path.join(eff_tmp_dir, "remote_thumb.jpg")
-        thumb_path = await _download_remote_thumb(str((meta or {}).get("thumbnail") or ""), remote_thumb)
+        pre_thumb = os.path.join(eff_tmp_dir, "thumb.jpg")
+        if os.path.exists(pre_thumb) and 0 < os.path.getsize(pre_thumb) <= 195 * 1024:
+            thumb_path = pre_thumb
+        if not thumb_path:
+            remote_thumb = os.path.join(eff_tmp_dir, "remote_thumb.jpg")
+            thumb_path = await _download_remote_thumb(str((meta or {}).get("thumbnail") or ""), remote_thumb)
         if not thumb_path:
             thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, eff_tmp_dir, title, fmt_bytes(total_size))
         else:
@@ -840,7 +919,7 @@ async def send_doc_via_user_session(
                 app_client.me = await app_client.get_me()
             if tracker.is_cancelled():
                 raise JobCancelled()
-            target = await _resolve_user_target(app_client, chat_id, require_group=(kind == "video"))
+            target = await _resolve_user_target(app_client, chat_id, require_group=(raw_kind == "video"))
 
             async def _send_streamable():
                 if kind == "video":
@@ -869,14 +948,17 @@ async def send_doc_via_user_session(
                         caption=f"🎵 {title}",
                         progress=on_progress,
                     )
-                return await app_client.send_document(
-                    chat_id=target,
-                    document=file_path,
-                    file_name=out_name,
-                    caption=f"📄 {title}",
-                    thumb=thumb_path,
-                    progress=on_progress,
-                )
+                doc_cap = _format_video_caption(title, source_url, meta) if raw_kind == "video" else f"📄 {title}"
+                doc_kwargs: dict = {
+                    "chat_id": target,
+                    "document": file_path,
+                    "file_name": out_name,
+                    "caption": doc_cap,
+                    "progress": on_progress,
+                }
+                if thumb_path and os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 0:
+                    doc_kwargs["thumb"] = thumb_path
+                return await app_client.send_document(**doc_kwargs)
 
             await asyncio.shield(_send_streamable())
 
