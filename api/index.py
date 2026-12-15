@@ -20,18 +20,17 @@ OWNER_ID = int((os.environ.get("OWNER_ID") or "0").strip() or "0")
 YTDLP_PROXY = (os.environ.get("YTDLP_PROXY") or "").strip()
 YT_COOKIES = os.environ.get("YT_COOKIES") or ""
 
-MAX_HEIGHT = 1080
-DEFAULT_MAX_1080P_FORMAT = (
-    f"best[height<={MAX_HEIGHT}][vcodec!=none][acodec!=none]/"
-    f"best[vcodec!=none][acodec!=none]/"
-    f"bestvideo[height<={MAX_HEIGHT}]+bestaudio/"
-    f"bestvideo[height<={MAX_HEIGHT}]/best"
-)
+ANY_AVAILABLE_FORMAT = "bv*+ba/b/best"
+FALLBACK_FORMATS = [
+    "b/best",
+    "bv*/ba/bestvideo/bestaudio",
+]
 
 PLAYER_CLIENT_ATTEMPTS = [
     ["mweb", "web"],
     ["web_safari", "mweb"],
     ["default", "web"],
+    [],
 ]
 
 # Tracks active jobs in warm container memory: job_id -> {"cancelled": bool}
@@ -268,12 +267,9 @@ async def download_direct(url: str, path: str, tracker: ProgressTracker) -> None
                         )
 
 
-def _pick_format_from_info(info: dict, max_height: int, allow_merge: bool) -> str | None:
+def _pick_any_format(info: dict, allow_merge: bool) -> str | None:
     formats = info.get("formats") or []
-    usable = [
-        f for f in formats
-        if f.get("url") and f.get("protocol") not in {"mhtml"}
-    ]
+    usable = [f for f in formats if f.get("url") and f.get("protocol") != "mhtml"]
     if not usable:
         return None
 
@@ -282,29 +278,17 @@ def _pick_format_from_info(info: dict, max_height: int, allow_merge: bool) -> st
         if (f.get("vcodec") and f.get("vcodec") != "none")
         and (f.get("acodec") and f.get("acodec") != "none")
     ]
-    prog_1080 = [f for f in progressive if (f.get("height") or 0) <= max_height]
-    if prog_1080:
-        best_p = max(prog_1080, key=lambda f: ((f.get("height") or 0), (f.get("tbr") or 0)))
-        return str(best_p["format_id"])
     if progressive:
         best_p = max(progressive, key=lambda f: ((f.get("height") or 0), (f.get("tbr") or 0)))
         return str(best_p["format_id"])
 
     if allow_merge:
-        videos = [
-            f for f in usable
-            if (f.get("vcodec") and f.get("vcodec") != "none") and ((f.get("height") or 0) <= max_height)
-        ]
-        audios = [f for f in usable if (f.get("acodec") and f.get("acodec") != "none")]
+        videos = [f for f in usable if f.get("vcodec") and f.get("vcodec") != "none"]
+        audios = [f for f in usable if f.get("acodec") and f.get("acodec") != "none"]
         if videos and audios:
             best_v = max(videos, key=lambda f: ((f.get("height") or 0), (f.get("tbr") or 0)))
             best_a = max(audios, key=lambda f: (f.get("abr") or f.get("tbr") or 0))
             return f"{best_v['format_id']}+{best_a['format_id']}"
-
-    any_1080 = [f for f in usable if (f.get("height") or 0) <= max_height]
-    if any_1080:
-        best_any = max(any_1080, key=lambda f: ((f.get("height") or 0), (f.get("tbr") or 0)))
-        return str(best_any["format_id"])
 
     return str(usable[-1]["format_id"])
 
@@ -333,11 +317,19 @@ def _run_ytdlp_once(
     inspect_opts = dict(base_opts)
     inspect_opts["skip_download"] = True
 
-    with yt_dlp.YoutubeDL(inspect_opts) as ydl:
-        info = ydl.extract_info(url, download=False)
-        if tracker.is_cancelled():
-            raise JobCancelled()
-        chosen_fmt = _pick_format_from_info(info, MAX_HEIGHT, allow_merge=has_ffmpeg()) or format_spec
+    chosen_fmt = format_spec
+    try:
+        with yt_dlp.YoutubeDL(inspect_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if tracker.is_cancelled():
+                raise JobCancelled()
+            picked = _pick_any_format(info, allow_merge=has_ffmpeg())
+            if picked:
+                chosen_fmt = picked
+    except JobCancelled:
+        raise
+    except Exception:
+        pass
 
     dl_opts = dict(base_opts)
     dl_opts.update({
@@ -361,28 +353,37 @@ def _run_ytdlp_once(
 def download_with_ytdlp(url: str, tmp_dir: str, tracker: ProgressTracker, format_spec: str) -> str:
     cookie_path = write_cookies_file(tmp_dir)
     last_err: Exception | None = None
+    candidates = [format_spec] + [f for f in FALLBACK_FORMATS if f != format_spec]
+
     for clients in PLAYER_CLIENT_ATTEMPTS:
         if tracker.is_cancelled():
             raise JobCancelled()
-        try:
-            return _run_ytdlp_once(
-                url,
-                tmp_dir,
-                tracker,
-                format_spec,
-                clients=clients,
-                cookie_path=cookie_path,
-            )
-        except JobCancelled:
-            raise
-        except Exception as e:
-            last_err = e
+        for fmt in candidates:
+            if tracker.is_cancelled():
+                raise JobCancelled()
+            try:
+                return _run_ytdlp_once(
+                    url,
+                    tmp_dir,
+                    tracker,
+                    fmt,
+                    clients=clients,
+                    cookie_path=cookie_path,
+                )
+            except JobCancelled:
+                raise
+            except Exception as e:
+                last_err = e
+                if "Requested format is not available" in str(e):
+                    continue
+                break
+
     if last_err:
         raise last_err
     raise RuntimeError("Download failed")
 
 
-async def handle_url(chat_id: int, url: str, format_spec: str = DEFAULT_MAX_1080P_FORMAT) -> None:
+async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FORMAT) -> None:
     missing = missing_vars()
     if missing:
         await send_status_msg(chat_id, f"Missing vars: {', '.join(missing)}")
@@ -481,7 +482,7 @@ async def _process_webhook(request: Request):
         return {"ok": True}
 
     if text.startswith("http://") or text.startswith("https://"):
-        await handle_url(chat_id, text, format_spec=DEFAULT_MAX_1080P_FORMAT)
+        await handle_url(chat_id, text, format_spec=ANY_AVAILABLE_FORMAT)
         return {"ok": True}
 
     await send_status_msg(chat_id, "Send /start or a link.")
