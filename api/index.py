@@ -20,26 +20,18 @@ OWNER_ID = int((os.environ.get("OWNER_ID") or "0").strip() or "0")
 YTDLP_PROXY = (os.environ.get("YTDLP_PROXY") or "").strip()
 YT_COOKIES = os.environ.get("YT_COOKIES") or ""
 
+MAX_HEIGHT = 1080
 DEFAULT_MAX_1080P_FORMAT = (
-    "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/"
-    "b[height<=1080][ext=mp4]/"
-    "bv*[height<=1080]+ba/"
-    "b[height<=1080]/"
-    "bv*[height<=1080]/"
-    "bv*+ba/b/best"
+    f"best[height<={MAX_HEIGHT}][vcodec!=none][acodec!=none]/"
+    f"best[vcodec!=none][acodec!=none]/"
+    f"bestvideo[height<={MAX_HEIGHT}]+bestaudio/"
+    f"bestvideo[height<={MAX_HEIGHT}]/best"
 )
-
-FALLBACK_FORMATS = [
-    "b[height<=1080]/bv*[height<=1080]+ba/bv*[height<=1080]/ba/b",
-    "bv*+ba/b",
-    "best",
-]
 
 PLAYER_CLIENT_ATTEMPTS = [
     ["mweb", "web"],
     ["web_safari", "mweb"],
-    ["tv", "mweb"],
-    ["default"],
+    ["default", "web"],
 ]
 
 # Tracks active jobs in warm container memory: job_id -> {"cancelled": bool}
@@ -67,6 +59,10 @@ def write_cookies_file(tmp_dir: str) -> str | None:
     with open(cookie_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(normalized)
     return cookie_path
+
+
+def has_ffmpeg() -> bool:
+    return shutil.which("ffmpeg") is not None
 
 
 def build_ytdlp_opts(clients: list[str] | None = None, cookie_path: str | None = None) -> dict:
@@ -272,6 +268,47 @@ async def download_direct(url: str, path: str, tracker: ProgressTracker) -> None
                         )
 
 
+def _pick_format_from_info(info: dict, max_height: int, allow_merge: bool) -> str | None:
+    formats = info.get("formats") or []
+    usable = [
+        f for f in formats
+        if f.get("url") and f.get("protocol") not in {"mhtml"}
+    ]
+    if not usable:
+        return None
+
+    progressive = [
+        f for f in usable
+        if (f.get("vcodec") and f.get("vcodec") != "none")
+        and (f.get("acodec") and f.get("acodec") != "none")
+    ]
+    prog_1080 = [f for f in progressive if (f.get("height") or 0) <= max_height]
+    if prog_1080:
+        best_p = max(prog_1080, key=lambda f: ((f.get("height") or 0), (f.get("tbr") or 0)))
+        return str(best_p["format_id"])
+    if progressive:
+        best_p = max(progressive, key=lambda f: ((f.get("height") or 0), (f.get("tbr") or 0)))
+        return str(best_p["format_id"])
+
+    if allow_merge:
+        videos = [
+            f for f in usable
+            if (f.get("vcodec") and f.get("vcodec") != "none") and ((f.get("height") or 0) <= max_height)
+        ]
+        audios = [f for f in usable if (f.get("acodec") and f.get("acodec") != "none")]
+        if videos and audios:
+            best_v = max(videos, key=lambda f: ((f.get("height") or 0), (f.get("tbr") or 0)))
+            best_a = max(audios, key=lambda f: (f.get("abr") or f.get("tbr") or 0))
+            return f"{best_v['format_id']}+{best_a['format_id']}"
+
+    any_1080 = [f for f in usable if (f.get("height") or 0) <= max_height]
+    if any_1080:
+        best_any = max(any_1080, key=lambda f: ((f.get("height") or 0), (f.get("tbr") or 0)))
+        return str(best_any["format_id"])
+
+    return str(usable[-1]["format_id"])
+
+
 def _run_ytdlp_once(
     url: str,
     tmp_dir: str,
@@ -292,17 +329,27 @@ def _run_ytdlp_once(
             pct = (downloaded / total * 100.0) if total > 0 else 0.0
             tracker.update_from_thread("⬇️ Downloading...", pct, speed, downloaded, total)
 
-    ydl_opts = build_ytdlp_opts(clients=clients, cookie_path=cookie_path)
-    ydl_opts.update({
-        "outtmpl": os.path.join(tmp_dir, "%(title).80s.%(ext)s"),
-        "format": format_spec,
-        "progress_hooks": [hook],
-    })
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+    base_opts = build_ytdlp_opts(clients=clients, cookie_path=cookie_path)
+    inspect_opts = dict(base_opts)
+    inspect_opts["skip_download"] = True
+
+    with yt_dlp.YoutubeDL(inspect_opts) as ydl:
+        info = ydl.extract_info(url, download=False)
         if tracker.is_cancelled():
             raise JobCancelled()
-        prepared = ydl.prepare_filename(info)
+        chosen_fmt = _pick_format_from_info(info, MAX_HEIGHT, allow_merge=has_ffmpeg()) or format_spec
+
+    dl_opts = dict(base_opts)
+    dl_opts.update({
+        "outtmpl": os.path.join(tmp_dir, "%(title).80s.%(ext)s"),
+        "format": chosen_fmt,
+        "progress_hooks": [hook],
+    })
+    with yt_dlp.YoutubeDL(dl_opts) as ydl:
+        dl_info = ydl.extract_info(url, download=True)
+        if tracker.is_cancelled():
+            raise JobCancelled()
+        prepared = ydl.prepare_filename(dl_info)
         if os.path.exists(prepared):
             return prepared
         files = glob.glob(os.path.join(tmp_dir, "*"))
@@ -314,32 +361,22 @@ def _run_ytdlp_once(
 def download_with_ytdlp(url: str, tmp_dir: str, tracker: ProgressTracker, format_spec: str) -> str:
     cookie_path = write_cookies_file(tmp_dir)
     last_err: Exception | None = None
-    format_candidates = [format_spec] + [f for f in FALLBACK_FORMATS if f != format_spec]
-
     for clients in PLAYER_CLIENT_ATTEMPTS:
         if tracker.is_cancelled():
             raise JobCancelled()
-        for fmt in format_candidates:
-            if tracker.is_cancelled():
-                raise JobCancelled()
-            try:
-                return _run_ytdlp_once(
-                    url,
-                    tmp_dir,
-                    tracker,
-                    fmt,
-                    clients=clients,
-                    cookie_path=cookie_path,
-                )
-            except JobCancelled:
-                raise
-            except Exception as e:
-                last_err = e
-                err_str = str(e)
-                if "Requested format is not available" in err_str:
-                    continue
-                break
-
+        try:
+            return _run_ytdlp_once(
+                url,
+                tmp_dir,
+                tracker,
+                format_spec,
+                clients=clients,
+                cookie_path=cookie_path,
+            )
+        except JobCancelled:
+            raise
+        except Exception as e:
+            last_err = e
     if last_err:
         raise last_err
     raise RuntimeError("Download failed")
