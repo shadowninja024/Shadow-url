@@ -17,6 +17,7 @@ API_HASH = (os.environ.get("TELEGRAM_HASH") or "").strip()
 BOT_TOKEN = (os.environ.get("BOT_TOKEN") or "").strip()
 USER_SESSION_STRING = (os.environ.get("USER_SESSION_STRING") or "").strip()
 OWNER_ID = int((os.environ.get("OWNER_ID") or "0").strip() or "0")
+YT_COOKIES = os.environ.get("YT_COOKIES") or ""
 
 # Tracks active jobs in warm container memory: job_id -> {"cancelled": bool}
 ACTIVE_JOBS: dict[str, dict[str, bool]] = {}
@@ -27,6 +28,16 @@ PENDING_CHOICES: dict[str, dict] = {}
 
 class JobCancelled(Exception):
     pass
+
+
+def write_cookies_file(tmp_dir: str) -> str | None:
+    content = YT_COOKIES.strip()
+    if not content:
+        return None
+    cookie_path = os.path.join(tmp_dir, "cookies.txt")
+    with open(cookie_path, "w", encoding="utf-8") as f:
+        f.write(content + "\n")
+    return cookie_path
 
 
 def is_youtube_url(url: str) -> bool:
@@ -224,13 +235,17 @@ def list_youtube_qualities(url: str) -> tuple[str, list[tuple[str, str, str]]]:
     """Returns (title, [(choice_key, label, format_spec), ...])."""
     import yt_dlp
 
-    with yt_dlp.YoutubeDL({"quiet": True, "noplaylist": True}) as ydl:
-        info = ydl.extract_info(url, download=False)
+    with tempfile.TemporaryDirectory(prefix="shadow_yt_") as tmp_dir:
+        cookie_path = write_cookies_file(tmp_dir)
+        opts: dict = {"quiet": True, "noplaylist": True}
+        if cookie_path:
+            opts["cookiefile"] = cookie_path
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
 
     title = (info.get("title") or "YouTube Video").strip()[:70]
     formats = info.get("formats") or []
 
-    # Collect video formats by height, preferring mp4 and known file sizes
     by_height: dict[int, dict] = {}
     for f in formats:
         vcodec = f.get("vcodec") or "none"
@@ -242,7 +257,6 @@ def list_youtube_qualities(url: str) -> tuple[str, list[tuple[str, str, str]]]:
         ext = (f.get("ext") or "").lower()
         size = f.get("filesize") or f.get("filesize_approx") or 0
         has_audio = acodec != "none"
-        # yt-dlp format selector: use direct fmt_id if progressive, else merge best audio
         spec = str(fmt_id) if has_audio else f"{fmt_id}+bestaudio/best"
 
         existing = by_height.get(height)
@@ -263,7 +277,6 @@ def list_youtube_qualities(url: str) -> tuple[str, list[tuple[str, str, str]]]:
         label = f"🎬 {item['height']}p ({item['ext']}) — {sz_str}"
         options.append((f"q{idx}", label, item["spec"]))
 
-    # Also offer an audio-only option if available
     audio_candidates = [
         f for f in formats
         if (f.get("vcodec") or "none") == "none" and (f.get("acodec") or "none") != "none" and f.get("format_id")
@@ -355,13 +368,16 @@ def download_with_ytdlp(url: str, tmp_dir: str, tracker: ProgressTracker, format
             tracker.update_from_thread("⬇️ Downloading...", pct, speed, downloaded, total)
 
     out_template = os.path.join(tmp_dir, "%(title).80s.%(ext)s")
-    ydl_opts = {
+    cookie_path = write_cookies_file(tmp_dir)
+    ydl_opts: dict = {
         "outtmpl": out_template,
         "format": format_spec,
         "noplaylist": True,
         "quiet": True,
         "progress_hooks": [hook],
     }
+    if cookie_path:
+        ydl_opts["cookiefile"] = cookie_path
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=True)
         if tracker.is_cancelled():
@@ -524,3 +540,4 @@ async def webhook(request: Request):
 
     await send_status_msg(chat_id, "Send /start or a link.")
     return {"ok": True}
+    
