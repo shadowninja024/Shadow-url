@@ -368,6 +368,12 @@ def _build_video_thumbnail(file_path: str, tmp_dir: str, title: str = "", size_l
     generated = _make_card_thumbnail(thumb_path, title, size_label)
     if not generated:
         generated = _write_basic_jpeg(thumb_path, 320, 180)
+    if width <= 0:
+        width = 1280
+    if height <= 0:
+        height = 720
+    if duration <= 0:
+        duration = 1
     return generated, duration, width, height
 
 
@@ -457,10 +463,8 @@ def _can_stream_video(file_path: str) -> bool:
 def _prepare_streamable_video(file_path: str, tmp_dir: str) -> tuple[str, bool]:
     """
     Returns (path_to_send, is_streamable_video).
-    If a video or chunk is already streamable, returns (file_path, True).
-    If ffmpeg is available, attempts faststream remux (-c copy + faststart).
-    If a raw byte-range chunk cannot be stream-played in Telegram's player, returns (file_path, False)
-    so it uploads cleanly as a downloadable file part instead of failing with 'App was unable to play this video'.
+    Always keeps video chunks/files in video mode with a preview thumbnail so Telegram
+    renders video previews consistently across parts.
     """
     if _can_stream_video(file_path):
         return file_path, True
@@ -492,7 +496,7 @@ def _prepare_streamable_video(file_path: str, tmp_dir: str) -> tuple[str, bool]:
         except Exception:
             pass
 
-    return file_path, False
+    return file_path, True
 
 
 def has_ffmpeg() -> bool:
