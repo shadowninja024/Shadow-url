@@ -492,17 +492,35 @@ async def _download_remote_thumb(thumb_url: str, dest_path: str) -> str | None:
         content = res.content or b""
         if len(content) < 64:
             return None
-        with open(dest_path, "wb") as f:
+        raw_path = dest_path + ".raw"
+        with open(raw_path, "wb") as f:
             f.write(content)
+        # Telegram requires thumbnails to be JPEG under 200 KB and <= 320x320.
+        # Only return a file if it is genuinely converted to JPEG via PIL or starts with JPEG SOI (0xFFD8).
+        converted = False
         try:
             from PIL import Image
-            with Image.open(dest_path) as im:
+            with Image.open(raw_path) as im:
                 rgb = im.convert("RGB")
                 rgb.thumbnail((320, 320))
-                rgb.save(dest_path, format="JPEG", quality=85)
+                for q in (85, 70, 55, 40):
+                    rgb.save(dest_path, format="JPEG", quality=q, optimize=True)
+                    if os.path.exists(dest_path) and 0 < os.path.getsize(dest_path) <= 195 * 1024:
+                        converted = True
+                        break
         except Exception:
-            pass
-        if os.path.exists(dest_path) and os.path.getsize(dest_path) > 0:
+            converted = False
+        finally:
+            try:
+                if os.path.exists(raw_path):
+                    os.remove(raw_path)
+            except Exception:
+                pass
+        if converted and os.path.exists(dest_path):
+            return dest_path
+        if content[:2] == b"\xff\xd8" and len(content) <= 195 * 1024:
+            with open(dest_path, "wb") as f:
+                f.write(content)
             return dest_path
     except Exception:
         pass
@@ -565,7 +583,7 @@ async def send_doc_via_bot(
                 data_payload["height"] = str(height)
         files_payload: dict = {field_name: (f"{title}{os.path.splitext(file_path)[1] or '.mp4'}", reader)}
         if thumb_f is not None:
-            files_payload["thumb"] = ("thumb.jpg", thumb_f, "image/jpeg")
+            files_payload["thumbnail"] = ("thumb.jpg", thumb_f, "image/jpeg")
 
         res = await client.post(
             f"https://api.telegram.org/bot{BOT_TOKEN}/{endpoint}",
@@ -950,6 +968,8 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
             if path_ext and path_ext not in {".html", ".htm", ".php", ".asp", ".aspx"}:
                 file_path = os.path.join(tmp_dir, get_filename(url))
                 await download_direct(url, file_path, tracker)
+                if not yt_meta.get("title"):
+                    yt_meta["title"] = _friendly_title(file_path, url)
             else:
                 raise e
 
