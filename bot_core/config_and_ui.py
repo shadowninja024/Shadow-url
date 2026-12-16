@@ -38,6 +38,7 @@ PLAYER_CLIENT_ATTEMPTS = [
 ]
 
 ACTIVE_JOBS: dict[str, dict[str, object]] = {}
+LIVE_PROGRESS: dict[str, dict[str, object]] = {}
 SEEN_UPDATES: dict[int, float] = {}
 _SHARED_HTTP: httpx.AsyncClient | None = None
 
@@ -128,13 +129,37 @@ class ProgressTracker:
         job = ACTIVE_JOBS.get(self.job_id)
         return bool(job and job.get("cancelled"))
 
+    def _record_live(self, text: str, stage: str | None = None, pct: float | None = None, speed_bps: float = 0.0, done_bytes: int = 0, total_bytes: int = 0) -> None:
+        job = ACTIVE_JOBS.get(self.job_id) or {}
+        url = str(job.get("url") or "")
+        lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+        inferred_stage = stage or (lines[0] if lines else "Working")
+        is_done = any(k in inferred_stage for k in ("✅", "Done", "Uploaded", "Cancelled", "❌"))
+        inferred_pct = 100.0 if is_done else (pct if pct is not None else float((LIVE_PROGRESS.get(self.job_id) or {}).get("pct") or 35.0))
+        LIVE_PROGRESS[self.job_id] = {
+            "job_id": self.job_id,
+            "url": url,
+            "chat_id": self.chat_id,
+            "stage": inferred_stage,
+            "pct": round(max(0.0, min(100.0, inferred_pct)), 1),
+            "speed_bps": float(speed_bps or 0.0),
+            "done_bytes": int(done_bytes or 0),
+            "total_bytes": int(total_bytes or 0),
+            "text": text,
+            "done": is_done,
+            "updated_at": time.time(),
+        }
+
     def render(self, stage: str, pct: float, speed_bps: float, done_bytes: int, total_bytes: int) -> str:
         bar = make_bar(pct)
         size_part = f"{fmt_bytes(done_bytes)} / {fmt_bytes(total_bytes)}" if total_bytes > 0 else fmt_bytes(done_bytes)
         speed_part = f"{fmt_bytes(speed_bps)}/s" if speed_bps > 0 else "—"
-        return f"{stage}\n[{bar}] {pct:.1f}%\n📦 {size_part}  |  ⚡ {speed_part}"
+        rendered = f"{stage}\n[{bar}] {pct:.1f}%\n📦 {size_part}  |  ⚡ {speed_part}"
+        self._record_live(rendered, stage=stage, pct=pct, speed_bps=speed_bps, done_bytes=done_bytes, total_bytes=total_bytes)
+        return rendered
 
     async def edit(self, text: str, reply_markup: dict | None = None, force: bool = False) -> None:
+        self._record_live(text)
         if not BOT_TOKEN or not self.message_id:
             return
         now = time.monotonic()
