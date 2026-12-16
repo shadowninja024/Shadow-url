@@ -1,3 +1,7 @@
+"""
+Single-file update for group routing & progress on /api/web/submit.
+Save/replace api/index.py with this file (or apply its _resolve_default_group_id / _resolve_target_chat_id logic).
+"""
 import asyncio
 import os
 import re
@@ -167,6 +171,9 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
 def _resolve_target_chat_id(explicit_chat_id: int | None) -> int | None:
     if explicit_chat_id:
         return int(explicit_chat_id)
+    grp = _resolve_default_group_id()
+    if grp:
+        return grp
     if OWNER_ID:
         return int(OWNER_ID)
     env_owner = os.getenv("OWNER_ID", "").strip()
@@ -225,39 +232,30 @@ async def web_status():
     }
 
 
-_BACKGROUND_WEB_TASKS: set[asyncio.Task] = set()
-
-
-def _spawn_web_task(coro) -> asyncio.Task:
-    task = asyncio.create_task(coro)
-    _BACKGROUND_WEB_TASKS.add(task)
-    task.add_done_callback(_BACKGROUND_WEB_TASKS.discard)
-    return task
+def _resolve_default_group_id() -> int | None:
+    raw = (os.getenv("UPLOAD_GROUP_ID") or os.getenv("GROUP_CHAT_ID") or os.getenv("TARGET_GROUP_ID") or "").strip()
+    if raw.lstrip("-").isdigit() and int(raw) != 0:
+        return int(raw)
+    return None
 
 
 @app.post("/api/web/submit")
 async def web_submit(payload: WebSubmitPayload):
-    target_chat = _resolve_target_chat_id(payload.chat_id)
+    target_chat = _resolve_target_chat_id(payload.chat_id) or _resolve_default_group_id()
     if not target_chat:
-        return JSONResponse(
-            status_code=400,
-            content={
-                "ok": False,
-                "error": "OWNER_ID is not configured on the server; pass chat_id or set OWNER_ID.",
-            },
-        )
+        return {
+            "ok": False,
+            "error": "OWNER_ID or UPLOAD_GROUP_ID is not configured on the server; pass chat_id or set OWNER_ID.",
+        }
 
     urls = _extract_urls(payload.url)
     if not urls:
-        return JSONResponse(
-            status_code=400,
-            content={"ok": False, "error": "No valid http(s) URL found in input."},
-        )
+        return {"ok": False, "error": "No valid http(s) URL found in input."}
 
     mode = (payload.mode or "auto").strip().lower()
     dispatched: list[str] = []
     for u in urls:
-        _spawn_web_task(_dispatch_single_url(target_chat, u, mode=mode))
+        asyncio.create_task(_dispatch_single_url(target_chat, u, mode=mode))
         dispatched.append(u)
 
     return {
@@ -405,3 +403,4 @@ async def catch_all(full_path: str, request: Request):
     if request.method == "POST":
         return await _process_webhook(request)
     return JSONResponse({"working": True, "path": full_path, "missing_vars": missing_vars()})
+
