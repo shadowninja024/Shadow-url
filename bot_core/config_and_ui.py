@@ -38,6 +38,7 @@ PLAYER_CLIENT_ATTEMPTS = [
 ]
 
 ACTIVE_JOBS: dict[str, dict[str, object]] = {}
+LIVE_PROGRESS: dict[str, dict[str, object]] = {}
 SEEN_UPDATES: dict[int, float] = {}
 _SHARED_HTTP: httpx.AsyncClient | None = None
 
