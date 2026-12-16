@@ -44,7 +44,7 @@ from .config_and_ui import (
 from .media_preview import AUDIO_EXTS, VIDEO_EXTS, _build_video_thumbnail, _friendly_title, has_ffmpeg
 from .telegram_uploader import send_document_smart
 
-LARGE_FILE_THRESHOLD_BYTES = 300 * 1024 * 1024
+LARGE_FILE_THRESHOLD_BYTES = 200 * 1024 * 1024
 LARGE_CHUNK_BYTES = 200 * 1024 * 1024
 
 
@@ -211,14 +211,25 @@ async def _run_chunked_large_download(
             part_thumb_dir = os.path.join(tmp_dir, f"thumb_part_{idx:02d}")
             os.makedirs(part_thumb_dir, exist_ok=True)
             part_title = f"{clean_stem} (Part {idx}/{total_parts})"
-            await asyncio.to_thread(_build_video_thumbnail, part_path, part_thumb_dir, part_title, fmt_bytes(fsize))
+            thumb_path, vid_w, vid_h, vid_dur = await asyncio.to_thread(
+                _build_video_thumbnail, part_path, part_thumb_dir, part_title, fmt_bytes(fsize)
+            )
+            part_meta = {
+                "title": part_title,
+                "webpage_url": webpage_url or url,
+                "thumb": thumb_path,
+                "width": vid_w,
+                "height": vid_h,
+                "duration": vid_dur,
+                "supports_streaming": True,
+            }
             await send_document_smart(
                 chat_id,
                 part_path,
                 tracker,
                 tmp_dir=part_thumb_dir,
                 source_url=url,
-                meta={"title": part_title, "webpage_url": webpage_url or url},
+                meta=part_meta,
             )
             sent_parts += 1
         finally:

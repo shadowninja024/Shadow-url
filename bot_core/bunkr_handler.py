@@ -433,19 +433,31 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                         part_thumb_dir = os.path.join(tmp_dir, f"thumb_part_{part_num:02d}")
                         os.makedirs(part_thumb_dir, exist_ok=True)
                         part_title = f"{clean_stem} (Part {part_num})"
+                        thumb_path, vid_w, vid_h, vid_dur = None, 0, 0, 0
                         try:
                             try:
                                 from .media_preview import _build_video_thumbnail
-                                await asyncio.to_thread(_build_video_thumbnail, part_path, part_thumb_dir, part_title, fmt_bytes(written))
+                                thumb_path, vid_w, vid_h, vid_dur = await asyncio.to_thread(
+                                    _build_video_thumbnail, part_path, part_thumb_dir, part_title, fmt_bytes(written)
+                                )
                             except Exception:
                                 pass
+                            part_meta = {
+                                "title": part_title,
+                                "webpage_url": url,
+                                "thumb": thumb_path,
+                                "width": vid_w,
+                                "height": vid_h,
+                                "duration": vid_dur,
+                                "supports_streaming": True,
+                            }
                             await send_document_smart(
                                 chat_id,
                                 part_path,
                                 tracker,
                                 tmp_dir=part_thumb_dir,
                                 source_url=media_url,
-                                meta={"title": part_title, "webpage_url": url},
+                                meta=part_meta,
                             )
                         finally:
                             try:
