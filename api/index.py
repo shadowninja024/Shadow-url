@@ -158,6 +158,24 @@ async def _process_webhook(request: Request):
         await send_status_msg(chat_id, "Not allowed.")
         return {"ok": True}
 
+    if text in {"/status", "/queue"}:
+        snap = TASK_SCHEDULER.queue_snapshot()
+        free_b = int(snap["free_disk_bytes"])
+        res_b = int(snap["reserved_bytes"])
+        running_c = int(snap["running_count"])
+        queued_c = int(snap["queued_count"])
+        total_slots = max(running_c + queued_c, 1)
+        filled = min(10, round((running_c / total_slots) * 10))
+        bar = "■" * filled + "□" * (10 - filled)
+        await send_status_msg(
+            chat_id,
+            f"📊 Bot Status [{bar}]\n"
+            f"• Running: {running_c} | Queued: {queued_c}\n"
+            f"• Free /tmp Space: {fmt_bytes(free_b)} | Reserved: {fmt_bytes(res_b)}\n"
+            f"• Large Chunking: >200 MB in 200 MB parts",
+        )
+        return {"ok": True}
+
     if text == "/start":
         await send_status_msg(chat_id, "Bot ready. Send a link or /unzip <zip_url>.")
         return {"ok": True}
