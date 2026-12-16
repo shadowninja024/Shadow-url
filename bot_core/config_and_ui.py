@@ -116,6 +116,40 @@ def cancel_keyboard(job_id: str) -> dict:
     return {"inline_keyboard": [[{"text": "❌ Cancel", "callback_data": f"cancel:{job_id}"}]]}
 
 
+LIVE_PROGRESS_FILE = "/tmp/shadow_live_progress.json"
+
+
+def _load_disk_progress() -> dict[str, dict[str, object]]:
+    import json
+    try:
+        if os.path.isfile(LIVE_PROGRESS_FILE):
+            with open(LIVE_PROGRESS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_disk_progress(store: dict[str, dict[str, object]]) -> None:
+    import json
+    try:
+        with open(LIVE_PROGRESS_FILE, "w", encoding="utf-8") as f:
+            json.dump(store, f)
+    except Exception:
+        pass
+
+
+def get_all_live_progress() -> list[dict[str, object]]:
+    merged = _load_disk_progress()
+    merged.update(LIVE_PROGRESS)
+    now = time.time()
+    items = [v for v in merged.values() if isinstance(v, dict) and (now - float(v.get("updated_at") or now)) < 600]
+    items.sort(key=lambda x: float(x.get("updated_at") or 0))
+    return items[-15:]
+
+
 class ProgressTracker:
     def __init__(self, chat_id: int, message_id: int, job_id: str, loop: asyncio.AbstractEventLoop):
         self.chat_id = chat_id
@@ -131,12 +165,13 @@ class ProgressTracker:
 
     def _record_live(self, text: str, stage: str | None = None, pct: float | None = None, speed_bps: float = 0.0, done_bytes: int = 0, total_bytes: int = 0) -> None:
         job = ACTIVE_JOBS.get(self.job_id) or {}
-        url = str(job.get("url") or "")
+        prev = LIVE_PROGRESS.get(self.job_id) or _load_disk_progress().get(self.job_id) or {}
+        url = str(job.get("url") or prev.get("url") or "")
         lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
-        inferred_stage = stage or (lines[0] if lines else "Working")
+        inferred_stage = stage or (lines[0] if lines else str(prev.get("stage") or "Working"))
         is_done = any(k in inferred_stage for k in ("✅", "Done", "Uploaded", "Cancelled", "❌"))
-        inferred_pct = 100.0 if is_done else (pct if pct is not None else float((LIVE_PROGRESS.get(self.job_id) or {}).get("pct") or 35.0))
-        LIVE_PROGRESS[self.job_id] = {
+        inferred_pct = 100.0 if is_done else (pct if pct is not None else float(prev.get("pct") or 35.0))
+        entry = {
             "job_id": self.job_id,
             "url": url,
             "chat_id": self.chat_id,
@@ -149,6 +184,10 @@ class ProgressTracker:
             "done": is_done,
             "updated_at": time.time(),
         }
+        LIVE_PROGRESS[self.job_id] = entry
+        disk = _load_disk_progress()
+        disk[self.job_id] = entry
+        _save_disk_progress(disk)
 
     def render(self, stage: str, pct: float, speed_bps: float, done_bytes: int, total_bytes: int) -> str:
         bar = make_bar(pct)
