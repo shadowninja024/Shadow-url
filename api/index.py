@@ -31,6 +31,13 @@ from bot_core import (
 )
 from bot_core.config_and_ui import BOT_TOKEN, OWNER_ID, fetch_remote_live_progress
 
+
+def _dbg_log(msg: str) -> None:
+    try:
+        print(f"[SHADOW_DBG] {msg}", flush=True)
+    except Exception:
+        pass
+
 app = FastAPI()
 
 app.add_middleware(
@@ -113,11 +120,14 @@ async def _run_scheduled(chat_id: int, url: str, label: str, estimated_bytes: in
         label=label,
         runner=runner,
     )
+    _dbg_log(f"scheduled submit chat={chat_id} label={label} est={est} url={url}")
     if task is not None:
         try:
             await task
-        except Exception:
-            pass
+            _dbg_log(f"scheduled done chat={chat_id} label={label} url={url}")
+        except Exception as exc:
+            import traceback
+            _dbg_log(f"scheduled error chat={chat_id} label={label} url={url}: {exc}\n{traceback.format_exc()}")
 
 
 async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FORMAT) -> None:
@@ -272,22 +282,24 @@ async def web_status():
             "updated_at": lp.get("updated_at", 0),
         })
 
-    return {
+    payload_out = {
         "ok": True,
         "missing_vars": missing_vars(),
-        "free_disk": fmt_bytes(int(snap["free_disk_bytes"])),
-        "reserved_space": fmt_bytes(int(snap["reserved_bytes"])),
-        "running_count": snap["running_count"],
-        "queued_count": snap["queued_count"],
+        "free_disk": fmt_bytes(int(snap.get("free_disk_bytes") or 0)),
+        "reserved_space": fmt_bytes(int(snap.get("reserved_bytes") or 0)),
+        "running_count": snap.get("running_count", 0),
+        "queued_count": snap.get("queued_count", 0),
         "large_task_active": snap.get("large_task_active", False),
         "active_jobs": active_list,
         "queued_items": snap.get("queued_items", []),
         "recent_progress": recent_progress,
     }
+    return payload_out
 
 
 @app.post("/api/web/submit")
 async def web_submit(payload: WebSubmitPayload):
+    _dbg_log(f"web_submit received mode={payload.mode} chat_id={payload.chat_id} url_raw={payload.url!r}")
     owner_chat = _resolve_target_chat_id(payload.chat_id)
     if not owner_chat:
         return {
@@ -311,8 +323,11 @@ async def web_submit(payload: WebSubmitPayload):
         t = asyncio.create_task(_dispatch_single_url(target_chat, u, mode=mode))
         try:
             await asyncio.wait_for(asyncio.shield(t), timeout=12.0)
-        except (asyncio.TimeoutError, Exception):
-            pass
+        except asyncio.TimeoutError:
+            _dbg_log(f"web_submit 12s shield timeout (job still running in background): {u}")
+        except Exception as exc:
+            import traceback
+            _dbg_log(f"web_submit dispatch error for {u}: {exc}\n{traceback.format_exc()}")
         dispatched.append(u)
 
     return {
@@ -327,11 +342,15 @@ async def web_submit(payload: WebSubmitPayload):
 async def _process_webhook(request: Request):
     try:
         data = await request.json()
-    except Exception:
+    except Exception as exc:
+        _dbg_log(f"webhook json parse error: {exc}")
         return {"ok": True}
+    _dbg_log(f"webhook update_id={data.get('update_id')} keys={list(data.keys())}")
     try:
         return await _process_webhook_inner(data)
     except Exception as exc:
+        import traceback
+        _dbg_log(f"webhook top-level error: {exc}\n{traceback.format_exc()}")
         try:
             msg = (data or {}).get("message") or (data or {}).get("edited_message") or {}
             cid = (msg.get("chat") or {}).get("id")
@@ -428,8 +447,13 @@ async def _process_webhook_inner(data: dict):
                 chat_id,
                 f"📋 Detected {len(urls)} link(s) in batch. Submitting to space-aware scheduler...",
             )
+        _dbg_log(f"webhook chat={chat_id} user={user_id} urls={urls}")
         for u in urls:
-            await _dispatch_single_url(chat_id, u)
+            try:
+                await _dispatch_single_url(chat_id, u)
+            except Exception as exc:
+                import traceback
+                _dbg_log(f"webhook _dispatch_single_url error for {u}: {exc}\n{traceback.format_exc()}")
         return {"ok": True}
 
     if chat_id > 0:
