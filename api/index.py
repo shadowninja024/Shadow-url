@@ -195,16 +195,17 @@ def _status_payload() -> dict:
 
 @app.get("/api/web/progress")
 async def web_progress():
+    now = __import__("time").time()
     try:
         store = await fetch_remote_live_progress()
     except Exception:
         store = {}
     now = __import__("time").time()
     items = []
-    for jid, lp in list(store.items())[-15:]:
+    for jid, lp in list(store.items())[-10:]:
         if not isinstance(lp, dict):
             continue
-        if (now - float(lp.get("updated_at") or now)) > 900:
+        if (now - float(lp.get("updated_at") or 0)) > 120:
             continue
         pct = float(lp.get("pct") or 0.0)
         done = bool(lp.get("done")) or pct >= 100.0
@@ -254,8 +255,10 @@ async def web_status():
         })
 
     recent_progress = []
-    for jid, lp in list(store.items())[-12:]:
+    for jid, lp in list(store.items())[-10:]:
         if not isinstance(lp, dict):
+            continue
+        if (now - float(lp.get("updated_at") or 0)) > 120:
             continue
         tg_text = str(lp.get("telegram_text") or lp.get("text") or "").strip()
         recent_progress.append({
@@ -284,12 +287,16 @@ async def web_status():
 
 @app.post("/api/web/submit")
 async def web_submit(payload: WebSubmitPayload):
-    target_chat = _resolve_target_chat_id(payload.chat_id)
-    if not target_chat:
+    owner_chat = _resolve_target_chat_id(payload.chat_id)
+    if not owner_chat:
         return {
             "ok": False,
             "error": "OWNER_ID is not configured on the server; pass chat_id or set OWNER_ID.",
         }
+
+    group_raw = (os.getenv("UPLOAD_GROUP_ID") or os.getenv("GROUP_CHAT_ID") or os.getenv("TARGET_GROUP_ID") or "").strip()
+    group_chat = int(group_raw) if group_raw.lstrip("-").isdigit() and int(group_raw) != 0 else 0
+    target_chat = group_chat if (group_chat and not payload.chat_id) else owner_chat
 
     urls = _extract_urls(payload.url)
     if not urls:
