@@ -1,8 +1,10 @@
-import re
 import asyncio
 import os
+import re
 from urllib.parse import urlparse
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
 from bot_core import (
     ACTIVE_JOBS,
@@ -14,6 +16,8 @@ from bot_core import (
     _is_zip_url,
     _probe_remote_file,
     answer_callback,
+    cancel_keyboard,
+    fmt_bytes,
     get_http_client,
     handle_bunkr_url as _handle_bunkr_url_direct,
     handle_large_direct_url as _handle_large_direct_url_direct,
@@ -23,12 +27,25 @@ from bot_core import (
     missing_vars,
     send_status_msg,
 )
-from bot_core.config_and_ui import BOT_TOKEN, OWNER_ID, fmt_bytes
+from bot_core.config_and_ui import BOT_TOKEN, OWNER_ID
 
 app = FastAPI()
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
+URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"\')\]]+", re.IGNORECASE)
+
+
+class WebSubmitPayload(BaseModel):
+    url: str
+    mode: str = "auto"  # "auto" | "unzip"
+    chat_id: int | None = None
 
 
 def _extract_urls(text: str) -> list[str]:
@@ -44,8 +61,8 @@ def _extract_urls(text: str) -> list[str]:
     return cleaned
 
 
-async def _dispatch_single_url(chat_id: int, target_url: str) -> None:
-    if _is_zip_url(target_url):
+async def _dispatch_single_url(chat_id: int, target_url: str, mode: str = "auto") -> None:
+    if mode == "unzip" or _is_zip_url(target_url):
         await handle_unzip_url(chat_id, target_url)
     elif _is_bunkr_url(target_url):
         await handle_bunkr_url(chat_id, target_url)
@@ -54,11 +71,12 @@ async def _dispatch_single_url(chat_id: int, target_url: str) -> None:
 
 
 async def _estimate_link_bytes(url: str) -> int:
-    """Best-effort size probe so space-aware scheduler knows if a task is small (~10-20 MB) or large (~1 GB)."""
-    if TASK_SCHEDULER.is_large_task_active():
-        return LARGE_TASK_THRESHOLD_BYTES if "LARGE_TASK_THRESHOLD_BYTES" in globals() else SMALL_TASK_ASSUMED_BYTES
+    if TASK_SCHEDULER is not None and TASK_SCHEDULER.is_large_task_active():
+        return LARGE_FILE_THRESHOLD_BYTES
     path_ext = os.path.splitext(urlparse(url).path or "")[1].lower()
-    if _is_bunkr_url(url) or _is_zip_url(url) or path_ext in {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts", ".zip"}:
+    if _is_bunkr_url(url) or _is_zip_url(url) or path_ext in {
+        ".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts", ".zip"
+    }:
         parsed = urlparse(url)
         origin = f"{parsed.scheme}://{parsed.netloc}/" if parsed.scheme and parsed.netloc else ""
         headers = {
@@ -72,15 +90,19 @@ async def _estimate_link_bytes(url: str) -> int:
         if origin:
             headers["Referer"] = origin
         try:
-            total_bytes, _ = await asyncio.wait_for(_probe_remote_file(url, headers), timeout=1.5)
-            if total_bytes > 0:
-                return total_bytes
+            if _probe_remote_file is not None:
+                total_bytes, _ = await asyncio.wait_for(_probe_remote_file(url, headers), timeout=1.5)
+                if total_bytes > 0:
+                    return total_bytes
         except Exception:
             pass
     return SMALL_TASK_ASSUMED_BYTES
 
 
 async def _run_scheduled(chat_id: int, url: str, label: str, estimated_bytes: int, runner) -> None:
+    if TASK_SCHEDULER is None:
+        await runner()
+        return
     task = await TASK_SCHEDULER.submit(
         chat_id=chat_id,
         url=url,
@@ -137,6 +159,77 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
         label="Bunkr Link",
         runner=lambda: _handle_bunkr_url_direct(chat_id, url),
     )
+
+
+def _resolve_target_chat_id(explicit_chat_id: int | None) -> int | None:
+    if explicit_chat_id:
+        return int(explicit_chat_id)
+    if OWNER_ID:
+        return int(OWNER_ID)
+    env_owner = os.getenv("OWNER_ID", "").strip()
+    if env_owner.lstrip("-").isdigit():
+        return int(env_owner)
+    return None
+
+
+@app.get("/api/web/status")
+async def web_status():
+    snap = TASK_SCHEDULER.queue_snapshot() if TASK_SCHEDULER is not None else {
+        "running_count": len(ACTIVE_JOBS),
+        "queued_count": 0,
+        "reserved_bytes": 0,
+        "free_disk_bytes": 0,
+        "large_task_active": False,
+        "queued_items": [],
+    }
+    active_list = [
+        {
+            "job_id": jid,
+            "chat_id": info.get("chat_id"),
+            "url": info.get("url"),
+            "cancelled": bool(info.get("cancelled")),
+        }
+        for jid, info in ACTIVE_JOBS.items()
+    ]
+    return {
+        "ok": True,
+        "missing_vars": missing_vars(),
+        "free_disk": fmt_bytes(int(snap["free_disk_bytes"])),
+        "reserved_space": fmt_bytes(int(snap["reserved_bytes"])),
+        "running_count": snap["running_count"],
+        "queued_count": snap["queued_count"],
+        "large_task_active": snap.get("large_task_active", False),
+        "active_jobs": active_list,
+        "queued_items": snap.get("queued_items", []),
+    }
+
+
+@app.post("/api/web/submit")
+async def web_submit(payload: WebSubmitPayload):
+    target_chat = _resolve_target_chat_id(payload.chat_id)
+    if not target_chat:
+        return {
+            "ok": False,
+            "error": "OWNER_ID is not configured on the server; pass chat_id or set OWNER_ID.",
+        }
+
+    urls = _extract_urls(payload.url)
+    if not urls:
+        return {"ok": False, "error": "No valid http(s) URL found in input."}
+
+    mode = (payload.mode or "auto").strip().lower()
+    dispatched: list[str] = []
+    for u in urls:
+        asyncio.create_task(_dispatch_single_url(target_chat, u, mode=mode))
+        dispatched.append(u)
+
+    return {
+        "ok": True,
+        "chat_id": target_chat,
+        "mode": mode,
+        "submitted": dispatched,
+        "count": len(dispatched),
+    }
 
 
 async def _process_webhook(request: Request):
