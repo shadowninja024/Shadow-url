@@ -340,12 +340,28 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
             out_path = os.path.join(tmp_dir, f"{idx:02d}_{raw_name}")
             item_err: Exception | None = None
             try:
+                _cleanup_stale_temp_dirs(keep_prefix=os.path.basename(tmp_dir))
                 remote_bytes, supports_ranges = await _probe_remote_file(media_url, dl_headers)
-                if remote_bytes > LARGE_FILE_THRESHOLD_BYTES:
+                if remote_bytes <= 0:
+                    try:
+                        c = await get_http_client()
+                        async with c.stream("GET", media_url, headers={**dl_headers, "Range": "bytes=0-1023"}, follow_redirects=True, timeout=12.0) as r_probe:
+                            if r_probe.status_code == 206:
+                                supports_ranges = True
+                                cr = r_probe.headers.get("content-range") or ""
+                                if "/" in cr:
+                                    tail = cr.rsplit("/", 1)[1].strip()
+                                    if tail.isdigit():
+                                        remote_bytes = int(tail)
+                    except Exception:
+                        pass
+
+                if remote_bytes > LARGE_FILE_THRESHOLD_BYTES or (supports_ranges and remote_bytes <= 0):
+                    eff_total = remote_bytes if remote_bytes > 0 else (1024 * 1024 * 1024)
                     await _run_chunked_large_download(
                         chat_id=chat_id,
                         url=media_url,
-                        total_bytes=remote_bytes,
+                        total_bytes=eff_total,
                         headers=dl_headers,
                         tracker=tracker,
                         tmp_dir=tmp_dir,
