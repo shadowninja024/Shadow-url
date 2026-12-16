@@ -8,12 +8,11 @@
     :root {
       --bg-0: #050811;
       --bg-1: #0a1020;
-      --panel: rgba(13, 20, 38, 0.82);
-      --panel-2: rgba(18, 28, 52, 0.9);
-      --line: rgba(56, 189, 248, 0.22);
-      --line-strong: rgba(56, 189, 248, 0.45);
+      --panel: rgba(13, 20, 38, 0.84);
+      --panel-2: rgba(18, 28, 52, 0.92);
+      --line: rgba(56, 189, 248, 0.24);
       --text: #eef6ff;
-      --muted: #8fa6c7;
+      --muted: #94a9c9;
       --cyan: #22d3ee;
       --violet: #a855f7;
       --emerald: #10b981;
@@ -39,7 +38,6 @@
       overflow-x: hidden;
     }
 
-    /* Animated futuristic cyber-grid canvas & ambient orbs */
     .fx-layer {
       position: fixed;
       inset: 0;
@@ -53,6 +51,7 @@
       height: 100%;
       display: block;
       opacity: 0.55;
+      pointer-events: none;
     }
 
     .orb {
@@ -60,6 +59,7 @@
       border-radius: 999px;
       filter: blur(75px);
       opacity: 0.24;
+      pointer-events: none;
       animation: floatOrb 11s ease-in-out infinite alternate;
     }
 
@@ -126,6 +126,7 @@
       left: 14%;
       right: 14%;
       height: 1px;
+      pointer-events: none;
       background: linear-gradient(90deg, transparent, rgba(34, 211, 238, 0.65), rgba(168, 85, 247, 0.55), transparent);
     }
 
@@ -209,6 +210,7 @@
       font-weight: 700;
       letter-spacing: 0.01em;
       cursor: pointer;
+      touch-action: manipulation;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -226,20 +228,10 @@
       box-shadow: 0 8px 24px rgba(99, 102, 241, 0.35), 0 0 18px rgba(34, 211, 238, 0.2);
     }
 
-    .btn-primary:hover {
-      filter: brightness(1.08);
-      box-shadow: 0 10px 28px rgba(99, 102, 241, 0.48), 0 0 24px rgba(34, 211, 238, 0.32);
-    }
-
     .btn-ghost {
-      background: rgba(15, 23, 42, 0.75);
+      background: rgba(15, 23, 42, 0.78);
       color: #dbeafe;
       border: 1px solid rgba(125, 211, 252, 0.25);
-    }
-
-    .btn-ghost:hover {
-      border-color: rgba(34, 211, 238, 0.55);
-      background: rgba(23, 37, 68, 0.85);
     }
 
     .btn-sm {
@@ -261,12 +253,6 @@
       border: 1px solid rgba(148, 163, 184, 0.16);
       border-radius: var(--radius-md);
       padding: 12px;
-      transition: border-color 0.2s ease, box-shadow 0.2s ease;
-    }
-
-    .stat-box:hover {
-      border-color: rgba(34, 211, 238, 0.38);
-      box-shadow: 0 0 16px rgba(34, 211, 238, 0.08);
     }
 
     .stat-label {
@@ -333,12 +319,6 @@
       display: flex;
       flex-direction: column;
       gap: 6px;
-      transition: transform 0.16s ease, border-color 0.2s ease;
-    }
-
-    .cap-card:hover {
-      transform: translateY(-2px);
-      border-color: rgba(34, 211, 238, 0.4);
     }
 
     .cap-top {
@@ -371,7 +351,7 @@
       line-height: 1.42;
     }
 
-    label {
+    .field-label {
       display: block;
       font-size: 12px;
       font-weight: 700;
@@ -390,7 +370,6 @@
       font-size: 13px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       outline: none;
-      transition: border-color 0.2s ease, box-shadow 0.2s ease;
     }
 
     textarea {
@@ -405,47 +384,47 @@
     }
 
     .mode-switch {
+      position: relative;
+      z-index: 2;
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 8px;
-      background: rgba(5, 8, 17, 0.85);
+      background: rgba(5, 8, 17, 0.88);
       padding: 5px;
       border-radius: var(--radius-md);
-      border: 1px solid rgba(148, 163, 184, 0.18);
-    }
-
-    .mode-switch {
-      position: relative;
-      z-index: 2;
-      pointer-events: auto;
+      border: 1px solid rgba(148, 163, 184, 0.22);
     }
 
     .mode-btn {
       position: relative;
       z-index: 3;
+      appearance: none;
+      -webkit-appearance: none;
       pointer-events: auto;
       touch-action: manipulation;
       user-select: none;
-      border: 1px solid transparent;
+      border: 1px solid rgba(148, 163, 184, 0.16);
       border-radius: var(--radius-sm);
-      padding: 10px 12px;
+      padding: 11px 12px;
+      min-height: 42px;
       font-size: 12.5px;
       font-weight: 700;
       cursor: pointer;
-      background: rgba(15, 23, 42, 0.45);
+      background: rgba(15, 23, 42, 0.72);
       color: #cbd5e1;
       transition: all 0.16s ease;
     }
 
     .mode-btn.active {
-      background: linear-gradient(135deg, rgba(6, 182, 212, 0.28), rgba(168, 85, 247, 0.32));
+      background: linear-gradient(135deg, #06b6d4 0%, #6366f1 55%, #a855f7 100%);
       color: #ffffff;
-      border: 1px solid rgba(34, 211, 238, 0.45);
-      box-shadow: 0 0 14px rgba(34, 211, 238, 0.16);
+      border-color: rgba(165, 243, 252, 0.65);
+      box-shadow: 0 4px 16px rgba(99, 102, 241, 0.35);
     }
 
     .toggle-row {
       margin-top: 10px;
+      margin-bottom: 8px;
       display: flex;
       flex-wrap: wrap;
       gap: 14px;
@@ -453,13 +432,13 @@
       color: #cbd5e1;
     }
 
-    .toggle-row label {
+    .toggle-opt {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      margin: 0;
       cursor: pointer;
       font-weight: 600;
+      user-select: none;
     }
 
     .stack-actions {
@@ -619,7 +598,6 @@
   </div>
 
   <main class="wrap">
-    <!-- Hero & Live Telemetry Deck -->
     <section class="card">
       <div class="badge-row">
         <span class="pill"><span class="pulse-dot"></span> Command Deck • v2.4</span>
@@ -664,7 +642,6 @@
       </div>
     </section>
 
-    <!-- Link Input & Dispatch -->
     <section class="card">
       <div class="section-head">
         <div>
@@ -674,22 +651,22 @@
         <button class="btn btn-ghost btn-sm" id="btnSample" type="button">Load Sample Batch</button>
       </div>
 
-      <label for="urlInput">Target URL(s) — one per line or separated by spaces</label>
+      <label class="field-label" for="urlInput">Target URL(s) — one per line or separated by spaces</label>
       <textarea id="urlInput" placeholder="https://youtu.be/xvT1jH8B9AM&#10;https://bunkr.cr/f/EDN0M6KC3Qjbo"></textarea>
 
-      <label>Dispatch Mode</label>
-      <div class="mode-switch" role="tablist">
-        <button class="mode-btn active" id="modeAuto" type="button" data-mode="auto">Auto Link</button>
+      <div class="field-label">Dispatch Mode</div>
+      <div class="mode-switch" role="group" aria-label="Dispatch Mode">
+        <button class="mode-btn active" id="modeAuto" type="button" data-mode="auto">✓ Auto Link</button>
         <button class="mode-btn" id="modeUnzip" type="button" data-mode="unzip">Unzip Archive</button>
       </div>
 
-      <label for="chatIdInput">Telegram Chat ID Override (optional)</label>
+      <label class="field-label" for="chatIdInput">Telegram Chat ID Override (optional)</label>
       <input type="text" id="chatIdInput" inputmode="numeric" placeholder="Defaults to server OWNER_ID" />
 
-      <label for="baseUrlInput">Backend Base URL (uses /api/web/status &amp; /api/web/submit)</label>
-      <div class="toggle-row" style="margin-bottom: 8px;">
-        <label><input type="checkbox" id="chkPoll" checked /> Auto-poll (4s)</label>
-        <label><input type="checkbox" id="chkStageSim" checked /> Live stage progress</label>
+      <label class="field-label" for="baseUrlInput">Backend Base URL (uses /api/web/status &amp; /api/web/submit)</label>
+      <div class="toggle-row">
+        <label class="toggle-opt"><input type="checkbox" id="chkPoll" checked /> Auto-poll (4s)</label>
+        <label class="toggle-opt"><input type="checkbox" id="chkStageSim" checked /> Live stage progress</label>
       </div>
       <input type="text" id="baseUrlInput" value="https://shadow-url-eight.vercel.app" />
 
@@ -705,7 +682,6 @@
       <div class="banner" id="statusBanner"></div>
     </section>
 
-    <!-- Live Job Progress & Stage Mirror -->
     <section class="card">
       <div class="section-head">
         <div>
@@ -719,7 +695,6 @@
       </div>
     </section>
 
-    <!-- Bot Capabilities -->
     <section class="card">
       <div class="section-head">
         <div>
@@ -774,7 +749,6 @@
       </div>
     </section>
 
-    <!-- Completed Activity Log -->
     <section class="card">
       <div class="section-head">
         <div>
@@ -790,9 +764,9 @@
   </main>
 
   <script>
-    // Animated futuristic cyber-grid canvas
     (function initGrid() {
       const canvas = document.getElementById("gridCanvas");
+      if (!canvas || !canvas.getContext) return;
       const ctx = canvas.getContext("2d");
       let w = 0, h = 0, offset = 0;
 
@@ -807,7 +781,6 @@
         ctx.clearRect(0, 0, w, h);
         const step = 38;
         offset = (offset + 0.35) % step;
-
         ctx.strokeStyle = "rgba(56, 189, 248, 0.085)";
         ctx.lineWidth = 1;
 
@@ -828,293 +801,339 @@
       draw();
     })();
 
-    const state = {
-      mode: "auto",
-      jobs: [],
-      logs: [],
-      pollTimer: null,
-      simTimer: null
-    };
+    (function initDashboard() {
+      const state = {
+        mode: "auto",
+        jobs: [],
+        logs: [],
+        pollTimer: null,
+        simTimer: null
+      };
 
-    const $ = (id) => document.getElementById(id);
+      const byId = (id) => document.getElementById(id);
 
-    function getBaseUrl() {
-      const raw = ($("baseUrlInput").value || "https://shadow-url-eight.vercel.app").trim().replace(/\/+$/, "");
-      $("endpointDisplay").textContent = raw || "https://shadow-url-eight.vercel.app";
-      return raw || "https://shadow-url-eight.vercel.app";
-    }
-
-    function showBanner(msg, kind = "ok") {
-      const el = $("statusBanner");
-      el.textContent = msg;
-      el.className = `banner show ${kind}`;
-    }
-
-    function addLog(title, detail) {
-      const stamp = new Date().toLocaleTimeString([], { hour12: false });
-      state.logs.unshift({ stamp, title, detail });
-      state.logs = state.logs.slice(0, 25);
-      renderLogs();
-    }
-
-    function renderLogs() {
-      const el = $("logList");
-      if (!state.logs.length) {
-        el.innerHTML = `<div class="empty-msg">No recent activity logged yet.</div>`;
-        return;
-      }
-      el.innerHTML = state.logs.map((item) => `
-        <div class="log-item">
-          <div class="log-head">
-            <span>${escapeHtml(item.title)}</span>
-            <span>${escapeHtml(item.stamp)}</span>
-          </div>
-          <div class="log-sub">${escapeHtml(item.detail)}</div>
-        </div>
-      `).join("");
-    }
-
-    function escapeHtml(str) {
-      return String(str || "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
-    }
-
-    function renderJobs() {
-      const el = $("jobList");
-      const activeCount = state.jobs.filter((j) => j.stage !== "Done").length;
-      $("activeCountPill").textContent = `${activeCount} ACTIVE`;
-
-      if (!state.jobs.length) {
-        el.innerHTML = `<div class="empty-msg">No active dispatches yet. Submit a link above to start tracking.</div>`;
-        return;
+      function getBaseUrl() {
+        const inp = byId("baseUrlInput");
+        const raw = ((inp && inp.value) || "https://shadow-url-eight.vercel.app").trim().replace(/\/+$/, "");
+        const disp = byId("endpointDisplay");
+        if (disp) disp.textContent = raw || "https://shadow-url-eight.vercel.app";
+        return raw || "https://shadow-url-eight.vercel.app";
       }
 
-      el.innerHTML = state.jobs.map((job) => {
-        const cls =
-          job.stage === "Done" ? "stage-done" :
-          job.stage === "Uploading" ? "stage-uploading" :
-          job.stage === "Downloading" ? "stage-downloading" : "stage-queued";
-        return `
-          <div class="job-card">
-            <div class="job-top">
-              <span class="job-url" title="${escapeHtml(job.url)}">${escapeHtml(job.url)}</span>
-              <span class="stage-pill ${cls}">${escapeHtml(job.stage)}</span>
-            </div>
-            <div class="progress-track">
-              <div class="progress-fill" style="width: ${Math.min(100, Math.max(4, job.pct))}%"></div>
-            </div>
-            <div class="job-meta">
-              <span>Mode: ${escapeHtml(job.mode)}</span>
-              <span>${Math.round(job.pct)}% • ${escapeHtml(job.note || "Dispatched")}</span>
-            </div>
-          </div>
-        `;
-      }).join("");
-    }
+      function showBanner(msg, kind = "ok") {
+        const el = byId("statusBanner");
+        if (!el) return;
+        el.textContent = msg;
+        el.className = `banner show ${kind}`;
+      }
 
-    function tickStageSimulation() {
-      if (!$("chkStageSim").checked) return;
-      let changed = false;
-      for (const job of state.jobs) {
-        if (job.stage === "Done") continue;
-        changed = true;
-        if (job.pct < 25) {
-          job.stage = "Queued";
-          job.pct += 8;
-          job.note = "Queued in bot";
-        } else if (job.pct < 72) {
-          job.stage = "Downloading";
-          job.pct += 9;
-          job.note = "Downloading stream";
-        } else if (job.pct < 100) {
-          job.stage = "Uploading";
-          job.pct = Math.min(100, job.pct + 10);
-          job.note = "Uploading to Telegram";
-          if (job.pct >= 100) {
-            job.stage = "Done";
-            job.note = "Dispatched & complete";
-            addLog("Job Stage Complete", `${job.url} (${job.mode})`);
-          }
+      function addLog(title, detail) {
+        const stamp = new Date().toLocaleTimeString([], { hour12: false });
+        state.logs.unshift({ stamp, title, detail });
+        state.logs = state.logs.slice(0, 25);
+        renderLogs();
+      }
+
+      function renderLogs() {
+        const el = byId("logList");
+        if (!el) return;
+        if (!state.logs.length) {
+          el.innerHTML = `<div class="empty-msg">No recent activity logged yet.</div>`;
+          return;
         }
+        el.innerHTML = state.logs.map((item) => `
+          <div class="log-item">
+            <div class="log-head">
+              <span>${escapeHtml(item.title)}</span>
+              <span>${escapeHtml(item.stamp)}</span>
+            </div>
+            <div class="log-sub">${escapeHtml(item.detail)}</div>
+          </div>
+        `).join("");
       }
-      if (changed) renderJobs();
-    }
 
-    async function refreshStatus(showFeedback = false) {
-      const base = getBaseUrl();
-      $("connModeVal").textContent = "Checking...";
-      $("backendBadge").textContent = "API: CHECKING";
-      try {
-        const res = await fetch(`${base}/api/web/status`, { method: "GET" });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
+      function escapeHtml(str) {
+        return String(str || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
 
-        $("connModeVal").textContent = "Live Backend";
-        $("connSubVal").textContent = `OK • Missing vars: ${(data.missing_vars || []).length}`;
-        $("backendBadge").textContent = "API: ONLINE";
+      function renderJobs() {
+        const el = byId("jobList");
+        const pill = byId("activeCountPill");
+        const activeCount = state.jobs.filter((j) => j.stage !== "Done").length;
+        if (pill) pill.textContent = `${activeCount} ACTIVE`;
+        if (!el) return;
 
-        if (data.free_disk) $("freeDiskVal").textContent = data.free_disk;
-        if (data.reserved_space) $("reservedVal").textContent = `Reserved: ${data.reserved_space}`;
+        if (!state.jobs.length) {
+          el.innerHTML = `<div class="empty-msg">No active dispatches yet. Submit a link above to start tracking.</div>`;
+          return;
+        }
 
-        const runC = data.running_count ?? 0;
-        const qC = data.queued_count ?? 0;
-        $("slotsVal").textContent = `${runC} Run • ${qC} Queue`;
-        $("largeFlagVal").textContent = data.large_task_active ? "Large >200MB: Active" : "Large >200MB: Idle";
+        el.innerHTML = state.jobs.map((job) => {
+          const cls =
+            job.stage === "Done" ? "stage-done" :
+            job.stage === "Uploading" ? "stage-uploading" :
+            job.stage === "Downloading" ? "stage-downloading" : "stage-queued";
+          return `
+            <div class="job-card">
+              <div class="job-top">
+                <span class="job-url" title="${escapeHtml(job.url)}">${escapeHtml(job.url)}</span>
+                <span class="stage-pill ${cls}">${escapeHtml(job.stage)}</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" style="width: ${Math.min(100, Math.max(4, job.pct))}%"></div>
+              </div>
+              <div class="job-meta">
+                <span>Mode: ${escapeHtml(job.mode)}</span>
+                <span>${Math.round(job.pct)}% • ${escapeHtml(job.note || "Dispatched")}</span>
+              </div>
+            </div>
+          `;
+        }).join("");
+      }
 
-        if (Array.isArray(data.active_jobs) && data.active_jobs.length > 0) {
-          for (const aj of data.active_jobs) {
-            const exists = state.jobs.find((j) => j.url === aj.url && j.stage !== "Done");
-            if (!exists && aj.url) {
-              state.jobs.unshift({
-                url: aj.url,
-                mode: "auto",
-                stage: "Downloading",
-                pct: 45,
-                note: "Active on backend"
-              });
+      function tickStageSimulation() {
+        const chk = byId("chkStageSim");
+        if (!chk || !chk.checked) return;
+        let changed = false;
+        for (const job of state.jobs) {
+          if (job.stage === "Done") continue;
+          changed = true;
+          if (job.pct < 25) {
+            job.stage = "Queued";
+            job.pct += 8;
+            job.note = "Queued in bot";
+          } else if (job.pct < 72) {
+            job.stage = "Downloading";
+            job.pct += 9;
+            job.note = "Downloading stream";
+          } else if (job.pct < 100) {
+            job.stage = "Uploading";
+            job.pct = Math.min(100, job.pct + 10);
+            job.note = "Uploading to Telegram";
+            if (job.pct >= 100) {
+              job.stage = "Done";
+              job.note = "Dispatched & complete";
+              addLog("Job Stage Complete", `${job.url} (${job.mode})`);
             }
           }
-          renderJobs();
         }
+        if (changed) renderJobs();
+      }
 
-        if (showFeedback) {
-          showBanner(`Connected to ${base} — ${runC} running, ${qC} queued.`, "ok");
+      function applyModeUI(nextMode, announce) {
+        state.mode = nextMode === "unzip" ? "unzip" : "auto";
+        const isAuto = state.mode === "auto";
+        const autoBtn = byId("modeAuto");
+        const unzipBtn = byId("modeUnzip");
+        if (autoBtn) {
+          autoBtn.classList.toggle("active", isAuto);
+          autoBtn.setAttribute("aria-pressed", String(isAuto));
+          autoBtn.textContent = isAuto ? "✓ Auto Link" : "Auto Link";
         }
-      } catch (err) {
-        $("connModeVal").textContent = "Offline / Local";
-        $("connSubVal").textContent = err.message || "Fetch failed";
-        $("backendBadge").textContent = "API: STANDBY";
-        if (showFeedback) {
-          showBanner(`Status check fallback (${err.message}). Local tracking remains active.`, "err");
+        if (unzipBtn) {
+          unzipBtn.classList.toggle("active", !isAuto);
+          unzipBtn.setAttribute("aria-pressed", String(!isAuto));
+          unzipBtn.textContent = !isAuto ? "✓ Unzip Archive" : "Unzip Archive";
+        }
+        if (announce) {
+          showBanner(
+            !isAuto
+              ? "Dispatch Mode set to Unzip Archive (extracts ZIP contents)."
+              : "Dispatch Mode set to Auto Link (auto-detects media, Bunkr, or ZIP).",
+            "ok"
+          );
         }
       }
-    }
 
-    async function submitLinks() {
-      const rawText = ($("urlInput").value || "").trim();
-      const urls = rawText.split(/[\s
+      async function refreshStatus(showFeedback = false) {
+        const base = getBaseUrl();
+        const connVal = byId("connModeVal");
+        const badge = byId("backendBadge");
+        if (connVal) connVal.textContent = "Checking...";
+        if (badge) badge.textContent = "API: CHECKING";
+        try {
+          const res = await fetch(`${base}/api/web/status`, { method: "GET" });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+
+          if (connVal) connVal.textContent = "Live Backend";
+          if (byId("connSubVal")) byId("connSubVal").textContent = `OK • Missing vars: ${(data.missing_vars || []).length}`;
+          if (badge) badge.textContent = "API: ONLINE";
+
+          if (data.free_disk && byId("freeDiskVal")) byId("freeDiskVal").textContent = data.free_disk;
+          if (data.reserved_space && byId("reservedVal")) byId("reservedVal").textContent = `Reserved: ${data.reserved_space}`;
+
+          const runC = data.running_count ?? 0;
+          const qC = data.queued_count ?? 0;
+          if (byId("slotsVal")) byId("slotsVal").textContent = `${runC} Run • ${qC} Queue`;
+          if (byId("largeFlagVal")) byId("largeFlagVal").textContent = data.large_task_active ? "Large >200MB: Active" : "Large >200MB: Idle";
+
+          if (Array.isArray(data.active_jobs) && data.active_jobs.length > 0) {
+            for (const aj of data.active_jobs) {
+              const exists = state.jobs.find((j) => j.url === aj.url && j.stage !== "Done");
+              if (!exists && aj.url) {
+                state.jobs.unshift({
+                  url: aj.url,
+                  mode: "auto",
+                  stage: "Downloading",
+                  pct: 45,
+                  note: "Active on backend"
+                });
+              }
+            }
+            renderJobs();
+          }
+
+          if (showFeedback) {
+            showBanner(`Connected to ${base} — ${runC} running, ${qC} queued.`, "ok");
+          }
+        } catch (err) {
+          if (connVal) connVal.textContent = "Offline / Local";
+          if (byId("connSubVal")) byId("connSubVal").textContent = err.message || "Fetch failed";
+          if (badge) badge.textContent = "API: STANDBY";
+          if (showFeedback) {
+            showBanner(`Status check fallback (${err.message}). Local tracking remains active.`, "err");
+          }
+        }
+      }
+
+      async function submitLinks() {
+        const urlArea = byId("urlInput");
+        const rawText = ((urlArea && urlArea.value) || "").trim();
+        const urls = rawText.split(/[\s
 ]+/).map((s) => s.trim()).filter((u) => /^https?:\/\//i.test(u));
-      if (!urls.length) {
-        showBanner("Please enter at least one valid http(s) URL.", "err");
-        return;
+        if (!urls.length) {
+          showBanner("Please enter at least one valid http(s) URL.", "err");
+          return;
+        }
+
+        const base = getBaseUrl();
+        const chatInp = byId("chatIdInput");
+        const chatRaw = ((chatInp && chatInp.value) || "").trim();
+        const chatId = chatRaw && /^-?\d+$/.test(chatRaw) ? Number(chatRaw) : null;
+        const subBtn = byId("btnSubmit");
+
+        if (subBtn) {
+          subBtn.disabled = true;
+          subBtn.textContent = "Dispatching...";
+        }
+
+        try {
+          const res = await fetch(`${base}/api/web/submit`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              url: urls.join("\n"),
+              mode: state.mode,
+              chat_id: chatId
+            })
+          });
+          const data = await res.json();
+          if (!res.ok || data.ok === false) {
+            throw new Error(data.error || `HTTP ${res.status}`);
+          }
+
+          const dispatched = Array.isArray(data.submitted) && data.submitted.length ? data.submitted : urls;
+          for (const u of dispatched) {
+            state.jobs.unshift({
+              url: u,
+              mode: state.mode,
+              stage: "Queued",
+              pct: 12,
+              note: `Sent to chat ${data.chat_id || "OWNER_ID"}`
+            });
+            addLog("Dispatched to Bot", `${u} [${state.mode}]`);
+          }
+          renderJobs();
+          showBanner(`Submitted ${dispatched.length} link(s) to Telegram bot (${base}).`, "ok");
+          refreshStatus(false);
+        } catch (err) {
+          for (const u of urls) {
+            state.jobs.unshift({
+              url: u,
+              mode: state.mode,
+              stage: "Queued",
+              pct: 10,
+              note: "Tracked locally (retry backend)"
+            });
+            addLog("Queued Locally", `${u} — ${err.message}`);
+          }
+          renderJobs();
+          showBanner(`Backend dispatch error: ${err.message}`, "err");
+        } finally {
+          if (subBtn) {
+            subBtn.disabled = false;
+            subBtn.textContent = "▲ Send to Bot (/api/web/submit)";
+          }
+        }
       }
 
-      const base = getBaseUrl();
-      const chatRaw = ($("chatIdInput").value || "").trim();
-      const chatId = chatRaw && /^-?\d+$/.test(chatRaw) ? Number(chatRaw) : null;
+      function syncPollTimer() {
+        if (state.pollTimer) {
+          clearInterval(state.pollTimer);
+          state.pollTimer = null;
+        }
+        const chk = byId("chkPoll");
+        if (chk && chk.checked) {
+          state.pollTimer = setInterval(() => refreshStatus(false), 4000);
+        }
+      }
 
-      $("btnSubmit").disabled = true;
-      $("btnSubmit").textContent = "Dispatching...";
+      function bindModeButton(btn, modeVal) {
+        if (!btn) return;
+        const handler = (e) => {
+          e.preventDefault();
+          applyModeUI(modeVal, true);
+        };
+        btn.addEventListener("click", handler);
+      }
 
-      try {
-        const res = await fetch(`${base}/api/web/submit`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            url: urls.join("
-"),
-            mode: state.mode,
-            chat_id: chatId
-          })
+      bindModeButton(byId("modeAuto"), "auto");
+      bindModeButton(byId("modeUnzip"), "unzip");
+      applyModeUI("auto", false);
+
+      const sampleBtn = byId("btnSample");
+      if (sampleBtn) {
+        sampleBtn.addEventListener("click", () => {
+          const inp = byId("urlInput");
+          if (inp) inp.value = "https://youtu.be/xvT1jH8B9AM\nhttps://bunkr.cr/f/EDN0M6KC3Qjbo";
+          showBanner("Loaded sample batch URLs.", "ok");
         });
-        const data = await res.json();
-        if (!res.ok || data.ok === false) {
-          throw new Error(data.error || `HTTP ${res.status}`);
-        }
-
-        const dispatched = Array.isArray(data.submitted) && data.submitted.length ? data.submitted : urls;
-        for (const u of dispatched) {
-          state.jobs.unshift({
-            url: u,
-            mode: state.mode,
-            stage: "Queued",
-            pct: 12,
-            note: `Sent to chat ${data.chat_id || "OWNER_ID"}`
-          });
-          addLog("Dispatched to Bot", `${u} [${state.mode}]`);
-        }
-        renderJobs();
-        showBanner(`Submitted ${dispatched.length} link(s) to Telegram bot (${base}).`, "ok");
-        refreshStatus(false);
-      } catch (err) {
-        for (const u of urls) {
-          state.jobs.unshift({
-            url: u,
-            mode: state.mode,
-            stage: "Queued",
-            pct: 10,
-            note: "Tracked locally (retry backend)"
-          });
-          addLog("Queued Locally", `${u} — ${err.message}`);
-        }
-        renderJobs();
-        showBanner(`Backend dispatch error: ${err.message}`, "err");
-      } finally {
-        $("btnSubmit").disabled = false;
-        $("btnSubmit").textContent = "▲ Send to Bot (/api/web/submit)";
       }
-    }
 
-    function setMode(nextMode) {
-      state.mode = nextMode === "unzip" ? "unzip" : "auto";
-      const isAuto = state.mode === "auto";
-      $("modeAuto").classList.toggle("active", isAuto);
-      $("modeUnzip").classList.toggle("active", !isAuto);
-      $("modeAuto").setAttribute("aria-pressed", String(isAuto));
-      $("modeUnzip").setAttribute("aria-pressed", String(!isAuto));
-      $("modeAuto").textContent = isAuto ? "✓ Auto Link" : "Auto Link";
-      $("modeUnzip").textContent = !isAuto ? "✓ Unzip Archive" : "Unzip Archive";
-      showBanner(
-        !isAuto
-          ? "Dispatch Mode set to Unzip Archive (extracts ZIP contents)."
-          : "Dispatch Mode set to Auto Link (auto-detects media, Bunkr, or ZIP).",
-        "ok"
-      );
-    }
+      const subBtn = byId("btnSubmit");
+      if (subBtn) subBtn.addEventListener("click", submitLinks);
 
-    function syncPollTimer() {
-      if (state.pollTimer) {
-        clearInterval(state.pollTimer);
-        state.pollTimer = null;
+      const refBtn = byId("btnRefresh");
+      if (refBtn) refBtn.addEventListener("click", () => refreshStatus(true));
+
+      const testBtn = byId("btnTestConn");
+      if (testBtn) testBtn.addEventListener("click", () => refreshStatus(true));
+
+      const pollChk = byId("chkPoll");
+      if (pollChk) pollChk.addEventListener("change", syncPollTimer);
+
+      const baseInp = byId("baseUrlInput");
+      if (baseInp) baseInp.addEventListener("change", () => refreshStatus(true));
+
+      const clearBtn = byId("btnClearLog");
+      if (clearBtn) {
+        clearBtn.addEventListener("click", () => {
+          state.logs = [];
+          renderLogs();
+        });
       }
-      if ($("chkPoll").checked) {
-        state.pollTimer = setInterval(() => refreshStatus(false), 4000);
-      }
-    }
 
-    function bindModeToggle(el, modeVal) {
-      if (!el) return;
-      el.addEventListener("click", (e) => {
-        e.preventDefault();
-        setMode(modeVal);
-      });
-    }
-    bindModeToggle($("modeAuto"), "auto");
-    bindModeToggle($("modeUnzip"), "unzip");
-    setMode(state.mode);
-    $("btnSample").addEventListener("click", () => {
-      $("urlInput").value = "https://youtu.be/xvT1jH8B9AM
-https://bunkr.cr/f/EDN0M6KC3Qjbo";
-      showBanner("Loaded sample batch URLs.", "ok");
-    });
-    $("btnSubmit").addEventListener("click", submitLinks);
-    $("btnRefresh").addEventListener("click", () => refreshStatus(true));
-    $("btnTestConn").addEventListener("click", () => refreshStatus(true));
-    $("chkPoll").addEventListener("change", syncPollTimer);
-    $("baseUrlInput").addEventListener("change", () => refreshStatus(true));
-    $("btnClearLog").addEventListener("click", () => {
-      state.logs = [];
+      state.simTimer = setInterval(tickStageSimulation, 1400);
+      syncPollTimer();
+      refreshStatus(false);
+      renderJobs();
       renderLogs();
-    });
-
-    state.simTimer = setInterval(tickStageSimulation, 1400);
-    syncPollTimer();
-    refreshStatus(false);
-    renderJobs();
-    renderLogs();
+    })();
   </script>
 </body>
 </html>
