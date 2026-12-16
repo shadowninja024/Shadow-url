@@ -356,12 +356,11 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                     except Exception:
                         pass
 
-                if remote_bytes > LARGE_FILE_THRESHOLD_BYTES or (supports_ranges and remote_bytes <= 0):
-                    eff_total = remote_bytes if remote_bytes > 0 else (1024 * 1024 * 1024)
+                if remote_bytes > LARGE_FILE_THRESHOLD_BYTES:
                     await _run_chunked_large_download(
                         chat_id=chat_id,
                         url=media_url,
-                        total_bytes=eff_total,
+                        total_bytes=remote_bytes,
                         headers=dl_headers,
                         tracker=tracker,
                         tmp_dir=tmp_dir,
@@ -371,6 +370,92 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                     )
                     sent_count += 1
                     continue
+
+                # If total size wasn't disclosed on HEAD/probe, try streaming 200 MB byte-range parts
+                # one at a time so /tmp never fills up with a huge file.
+                if remote_bytes <= 0:
+                    chunk_sz = 200 * 1024 * 1024
+                    clean_stem = os.path.splitext(raw_name)[0]
+                    ext = os.path.splitext(raw_name)[1] or ".mp4"
+                    part_num = 0
+                    offset = 0
+                    total_from_range = 0
+                    used_range_parts = False
+                    while True:
+                        if tracker.is_cancelled():
+                            raise JobCancelled()
+                        part_num += 1
+                        part_path = os.path.join(tmp_dir, f"{clean_stem}.part{part_num:02d}{ext}")
+                        r_hdrs = {**dl_headers, "Range": f"bytes={offset}-{offset + chunk_sz - 1}"}
+                        written = 0
+                        status_code = 0
+                        start_dl = time.monotonic()
+                        client = await get_http_client()
+                        async with client.stream("GET", media_url, headers=r_hdrs, follow_redirects=True, timeout=180.0) as res:
+                            status_code = res.status_code
+                            if status_code == 416:
+                                break
+                            res.raise_for_status()
+                            cr = res.headers.get("content-range") or ""
+                            if "/" in cr and total_from_range <= 0:
+                                tail = cr.rsplit("/", 1)[1].strip()
+                                if tail.isdigit():
+                                    total_from_range = int(tail)
+                            with open(part_path, "wb") as f_out:
+                                async for chunk in res.aiter_bytes(chunk_size=1024 * 1024):
+                                    if tracker.is_cancelled():
+                                        raise JobCancelled()
+                                    if chunk:
+                                        f_out.write(chunk)
+                                        written += len(chunk)
+                                        speed = written / max(time.monotonic() - start_dl, 0.05)
+                                        pct = ((offset + written) / total_from_range * 100.0) if total_from_range > 0 else 0.0
+                                        await tracker.edit(
+                                            tracker.render(f"⬇️ Part {part_num}...", pct, speed, offset + written, total_from_range),
+                                            reply_markup=cancel_keyboard(job_id),
+                                        )
+
+                        if written == 0:
+                            try:
+                                if os.path.exists(part_path):
+                                    os.remove(part_path)
+                            except Exception:
+                                pass
+                            break
+
+                        # If server returned 200 (not 206) on part 1, it sent the full file in one response
+                        if part_num == 1 and status_code != 206:
+                            out_path = part_path
+                            break
+
+                        used_range_parts = True
+                        part_thumb_dir = os.path.join(tmp_dir, f"thumb_part_{part_num:02d}")
+                        os.makedirs(part_thumb_dir, exist_ok=True)
+                        part_title = f"{clean_stem} (Part {part_num})"
+                        try:
+                            await send_document_smart(
+                                chat_id,
+                                part_path,
+                                tracker,
+                                tmp_dir=part_thumb_dir,
+                                source_url=media_url,
+                                meta={"title": part_title, "webpage_url": url},
+                            )
+                        finally:
+                            try:
+                                if os.path.exists(part_path):
+                                    os.remove(part_path)
+                            except Exception:
+                                pass
+                            shutil.rmtree(part_thumb_dir, ignore_errors=True)
+
+                        offset += written
+                        if written < chunk_sz or (total_from_range > 0 and offset >= total_from_range):
+                            break
+
+                    if used_range_parts:
+                        sent_count += 1
+                        continue
 
                 start_dl = time.monotonic()
                 downloaded = 0
@@ -409,6 +494,7 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                     source_url=media_url,
                     meta={"title": os.path.splitext(raw_name)[0], "webpage_url": url},
                 )
+                sent_count += 1
                 sent_count += 1
             except JobCancelled:
                 raise
