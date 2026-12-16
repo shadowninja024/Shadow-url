@@ -220,8 +220,9 @@ class ProgressTracker:
         total_bytes: int = 0,
     ) -> None:
         import re
+        live_map = globals().setdefault("LIVE_PROGRESS", {})
         job = ACTIVE_JOBS.get(self.job_id) or {}
-        prev = LIVE_PROGRESS.get(self.job_id) or _load_disk_progress().get(self.job_id) or {}
+        prev = live_map.get(self.job_id) or _load_disk_progress().get(self.job_id) or {}
         url = str(job.get("url") or prev.get("url") or "")
         lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
         inferred_stage = stage or (lines[0] if lines else str(prev.get("stage") or "Working"))
@@ -248,7 +249,7 @@ class ProgressTracker:
             "done": is_done,
             "updated_at": time.time(),
         }
-        LIVE_PROGRESS[self.job_id] = entry
+        live_map[self.job_id] = entry
         disk = _load_disk_progress()
         disk[self.job_id] = entry
         _save_disk_progress(disk)
