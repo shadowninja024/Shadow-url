@@ -900,35 +900,7 @@
       }
 
       function tickStageSimulation() {
-        const chk = byId("chkStageSim");
-        if (!chk || !chk.checked) return;
-        let changed = false;
-        for (const job of state.jobs) {
-          if (job.stage === "Done") continue;
-          if (job.pct < 25) {
-            job.stage = "Queued";
-            job.pct += 5;
-            job.note = "Queued in bot";
-            changed = true;
-          } else if (job.pct < 68) {
-            job.stage = "Downloading";
-            job.pct += 6;
-            job.note = "Downloading stream";
-            changed = true;
-          } else if (job.pct < 88) {
-            job.stage = "Uploading";
-            job.pct += 4;
-            job.note = "Uploading to Telegram";
-            changed = true;
-          } else if (!state.backendOnline && job.pct < 100) {
-            job.pct = 100;
-            job.stage = "Done";
-            job.note = "Local preview complete";
-            addLog("Job Stage Complete", `${job.url} (${job.mode})`);
-            changed = true;
-          }
-        }
-        if (changed) renderJobs();
+        // Real progress comes from /api/web/progress; never fake progress when backend is used
       }
 
       function applyModeUI(nextMode, announce) {
@@ -976,7 +948,17 @@
           showBanner(`Checking status at ${base}/api/web/status...`, "ok");
         }
         try {
-          const res = await fetchWithTimeout(`${base}/api/web/status`, { method: "GET" }, 12000);
+          const [res, progRes] = await Promise.all([
+            fetchWithTimeout(`${base}/api/web/status`, { method: "GET" }, 12000),
+            fetchWithTimeout(`${base}/api/web/progress`, { method: "GET" }, 12000).catch(() => null),
+          ]);
+          let progItems = [];
+          if (progRes && progRes.ok) {
+            try {
+              const pData = await progRes.json();
+              if (Array.isArray(pData.progress)) progItems = pData.progress;
+            } catch (_) {}
+          }
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const rawBody = await res.text();
           let data = {};
@@ -1000,8 +982,9 @@
 
           state.backendOnline = true;
           const liveUrls = new Set();
-          if (Array.isArray(data.live_progress) && data.live_progress.length > 0) {
-            for (const lp of data.live_progress) {
+          const effectiveLive = progItems.length > 0 ? progItems : (data.live_progress || []);
+          if (Array.isArray(effectiveLive) && effectiveLive.length > 0) {
+            for (const lp of effectiveLive) {
               if (!lp || !lp.url) continue;
               liveUrls.add(lp.url);
               const lpPct = Number(lp.pct ?? 0);
@@ -1089,6 +1072,17 @@
               });
             }
             renderJobs();
+          } else {
+            let anyCompleted = false;
+            for (const j of state.jobs) {
+              if (j.stage !== "Done") {
+                j.stage = "Done";
+                j.pct = 100;
+                j.note = "File uploaded via website";
+                anyCompleted = true;
+              }
+            }
+            if (anyCompleted) renderJobs();
           }
           if (Array.isArray(data.recent_jobs) && data.recent_jobs.length > 0) {
             let updatedRecent = false;
@@ -1163,8 +1157,8 @@
               url: u,
               mode: state.mode,
               stage: "Queued",
-              pct: 12,
-              note: "File uploaded via website"
+              pct: 0,
+              note: "Waiting for bot progress..."
             });
             addLog("Dispatched to Bot", `${u} [${state.mode}]`);
           }
