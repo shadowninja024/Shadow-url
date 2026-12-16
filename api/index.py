@@ -305,7 +305,13 @@ async def web_submit(payload: WebSubmitPayload):
     mode = (payload.mode or "auto").strip().lower()
     dispatched: list[str] = []
     for u in urls:
-        asyncio.create_task(_dispatch_single_url(target_chat, u, mode=mode))
+        # Run with a short initial window so Vercel keeps CPU active during resolution/start,
+        # while letting any ongoing work continue if still running.
+        t = asyncio.create_task(_dispatch_single_url(target_chat, u, mode=mode))
+        try:
+            await asyncio.wait_for(asyncio.shield(t), timeout=12.0)
+        except (asyncio.TimeoutError, Exception):
+            pass
         dispatched.append(u)
 
     return {
