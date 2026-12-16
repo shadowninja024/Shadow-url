@@ -33,7 +33,7 @@ from bot_core import (
     missing_vars,
     send_status_msg,
 )
-from bot_core.config_and_ui import BOT_TOKEN, LIVE_PROGRESS, OWNER_ID, get_all_live_progress
+from bot_core.config_and_ui import BOT_TOKEN, LIVE_PROGRESS, OWNER_ID
 
 RECENT_FINISHED_JOBS: dict[str, dict[str, object]] = {}
 
@@ -222,6 +222,56 @@ def _status_payload() -> dict:
     }
 
 
+@app.get("/api/web/progress")
+async def web_progress():
+    from bot_core.config_and_ui import LIVE_PROGRESS
+    items = []
+    for jid, lp in list(LIVE_PROGRESS.items())[-15:]:
+        if not isinstance(lp, dict):
+            continue
+        pct = float(lp.get("pct") or 0.0)
+        done = bool(lp.get("done")) or pct >= 100.0
+        stage_raw = str(lp.get("stage") or "")
+        if done:
+            stage = "Done"
+            note = "File uploaded via website"
+        elif "upload" in stage_raw.lower():
+            stage = "Uploading"
+            spd = float(lp.get("speed_bps") or 0.0)
+            done_b = int(lp.get("done_bytes") or 0)
+            tot_b = int(lp.get("total_bytes") or 0)
+            parts = [stage_raw.strip() or "Uploading"]
+            if tot_b > 0:
+                parts.append(f"{done_b / (1024*1024):.1f}/{tot_b / (1024*1024):.1f} MB")
+            if spd > 0:
+                parts.append(f"{spd / (1024*1024):.1f} MB/s")
+            note = " • ".join(parts)
+        elif "queue" in stage_raw.lower():
+            stage = "Queued"
+            note = stage_raw.strip() or "Queued"
+        else:
+            stage = "Downloading"
+            spd = float(lp.get("speed_bps") or 0.0)
+            done_b = int(lp.get("done_bytes") or 0)
+            tot_b = int(lp.get("total_bytes") or 0)
+            parts = [stage_raw.strip() or "Downloading"]
+            if tot_b > 0:
+                parts.append(f"{done_b / (1024*1024):.1f}/{tot_b / (1024*1024):.1f} MB")
+            if spd > 0:
+                parts.append(f"{spd / (1024*1024):.1f} MB/s")
+            note = " • ".join(parts)
+        items.append({
+            "job_id": jid,
+            "url": lp.get("url") or "",
+            "stage": stage,
+            "pct": 100.0 if done else round(pct, 1),
+            "note": note,
+            "done": done,
+            "raw_text": lp.get("text") or "",
+        })
+    return {"ok": True, "progress": items}
+
+
 @app.get("/api/web/status")
 async def web_status():
     snap = TASK_SCHEDULER.queue_snapshot() if TASK_SCHEDULER is not None else {
@@ -242,7 +292,7 @@ async def web_status():
         for jid, info in ACTIVE_JOBS.items()
     ]
     recent_list = list(RECENT_FINISHED_JOBS.values())[-10:]
-    live_list = get_all_live_progress()
+    live_list = list(LIVE_PROGRESS.values())[-15:]
     return {
         "ok": True,
         "missing_vars": missing_vars(),
@@ -284,21 +334,6 @@ async def web_submit(payload: WebSubmitPayload, background_tasks: BackgroundTask
         background_tasks.add_task(_dispatch_single_url, target_chat, u, mode)
         dispatched.append(u)
 
-    import time
-    for u in dispatched:
-        LIVE_PROGRESS[f"web:{abs(hash(u)) % 10**8}"] = {
-            "job_id": f"web:{abs(hash(u)) % 10**8}",
-            "url": u,
-            "chat_id": target_chat,
-            "stage": "Queued",
-            "pct": 10.0,
-            "speed_bps": 0.0,
-            "done_bytes": 0,
-            "total_bytes": 0,
-            "text": "Queued via website",
-            "done": False,
-            "updated_at": time.time(),
-        }
     return {
         "ok": True,
         "chat_id": target_chat,
