@@ -23,6 +23,7 @@ from .config_and_ui import (
     missing_vars,
     send_status_msg,
 )
+from .space_scheduler import TASK_SCHEDULER
 from .downloaders import LARGE_FILE_THRESHOLD_BYTES, _cleanup_stale_temp_dirs, _probe_remote_file, _run_chunked_large_download
 from .telegram_uploader import send_document_smart
 
@@ -357,6 +358,7 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                         pass
 
                 if remote_bytes > LARGE_FILE_THRESHOLD_BYTES:
+                    TASK_SCHEDULER.mark_large_by_url(url, remote_bytes)
                     await _run_chunked_large_download(
                         chat_id=chat_id,
                         url=media_url,
@@ -406,7 +408,7 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                                 async for chunk in res.aiter_bytes(chunk_size=1024 * 1024):
                                     if tracker.is_cancelled():
                                         raise JobCancelled()
-                                    if chunk:
+                                    if chunk is not None and len(chunk) > 0:
                                         f_out.write(chunk)
                                         written += len(chunk)
                                         speed = written / max(time.monotonic() - start_dl, 0.05)
@@ -430,6 +432,7 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                             break
 
                         used_range_parts = True
+                        TASK_SCHEDULER.mark_large_by_url(url, total_from_range or chunk_sz)
                         part_thumb_dir = os.path.join(tmp_dir, f"thumb_part_{part_num:02d}")
                         os.makedirs(part_thumb_dir, exist_ok=True)
                         part_title = f"{clean_stem} (Part {part_num})"
@@ -491,7 +494,7 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                             async for chunk in res.aiter_bytes(chunk_size=1024 * 1024):
                                 if tracker.is_cancelled():
                                     raise JobCancelled()
-                                if chunk:
+                                if chunk is not None and len(chunk) > 0:
                                     f_out.write(chunk)
                                     downloaded += len(chunk)
                                     speed = downloaded / max(time.monotonic() - start_dl, 0.05)
@@ -523,7 +526,6 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                     reply_markup={"inline_keyboard": []},
                     force=True,
                 )
-                sent_count += 1
                 sent_count += 1
             except JobCancelled:
                 raise
