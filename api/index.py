@@ -33,7 +33,7 @@ from bot_core import (
     missing_vars,
     send_status_msg,
 )
-from bot_core.config_and_ui import BOT_TOKEN, LIVE_PROGRESS, OWNER_ID
+from bot_core.config_and_ui import BOT_TOKEN, LIVE_PROGRESS, OWNER_ID, get_all_live_progress
 
 RECENT_FINISHED_JOBS: dict[str, dict[str, object]] = {}
 
@@ -242,7 +242,7 @@ async def web_status():
         for jid, info in ACTIVE_JOBS.items()
     ]
     recent_list = list(RECENT_FINISHED_JOBS.values())[-10:]
-    live_list = list(LIVE_PROGRESS.values())[-15:]
+    live_list = get_all_live_progress()
     return {
         "ok": True,
         "missing_vars": missing_vars(),
@@ -284,6 +284,21 @@ async def web_submit(payload: WebSubmitPayload, background_tasks: BackgroundTask
         background_tasks.add_task(_dispatch_single_url, target_chat, u, mode)
         dispatched.append(u)
 
+    import time
+    for u in dispatched:
+        LIVE_PROGRESS[f"web:{abs(hash(u)) % 10**8}"] = {
+            "job_id": f"web:{abs(hash(u)) % 10**8}",
+            "url": u,
+            "chat_id": target_chat,
+            "stage": "Queued",
+            "pct": 10.0,
+            "speed_bps": 0.0,
+            "done_bytes": 0,
+            "total_bytes": 0,
+            "text": "Queued via website",
+            "done": False,
+            "updated_at": time.time(),
+        }
     return {
         "ok": True,
         "chat_id": target_chat,
