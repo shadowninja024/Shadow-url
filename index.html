@@ -1,1206 +1,1090 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Shadow URL Uploader — Web Console</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', 'system-ui', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace'],
-          },
-          colors: {
-            surface: {
-              950: '#070a11',
-              900: '#0c111d',
-              850: '#111827',
-              800: '#172033',
-              700: '#243049',
-            },
-          },
-          keyframes: {
-            shimmer: {
-              '0%': { transform: 'translateX(-100%)' },
-              '100%': { transform: 'translateX(200%)' },
-            },
-          },
-          animation: {
-            shimmer: 'shimmer 1.8s infinite linear',
-          },
-        },
-      },
-    };
-  </script>
+  <title>Shadow URL Uploader — Command Deck</title>
   <style>
-    body {
-      background-color: #070a11;
+    :root {
+      --bg-0: #050811;
+      --bg-1: #0a1020;
+      --panel: rgba(13, 20, 38, 0.82);
+      --panel-2: rgba(18, 28, 52, 0.9);
+      --line: rgba(56, 189, 248, 0.22);
+      --line-strong: rgba(56, 189, 248, 0.45);
+      --text: #eef6ff;
+      --muted: #8fa6c7;
+      --cyan: #22d3ee;
+      --violet: #a855f7;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --radius-lg: 20px;
+      --radius-md: 14px;
+      --radius-sm: 10px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      min-height: 100%;
+      background: var(--bg-0);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow-x: hidden;
+    }
+
+    /* Animated futuristic cyber-grid canvas & ambient orbs */
+    .fx-layer {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    #gridCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      opacity: 0.55;
+    }
+
+    .orb {
+      position: absolute;
+      border-radius: 999px;
+      filter: blur(75px);
+      opacity: 0.24;
+      animation: floatOrb 11s ease-in-out infinite alternate;
+    }
+
+    .orb-cyan {
+      width: 300px;
+      height: 300px;
+      top: -80px;
+      left: -80px;
+      background: radial-gradient(circle, var(--cyan), transparent 70%);
+    }
+
+    .orb-violet {
+      width: 340px;
+      height: 340px;
+      top: 28%;
+      right: -120px;
+      background: radial-gradient(circle, var(--violet), transparent 70%);
+      animation-delay: -4s;
+    }
+
+    .orb-emerald {
+      width: 260px;
+      height: 260px;
+      bottom: -80px;
+      left: 18%;
+      background: radial-gradient(circle, var(--emerald), transparent 70%);
+      animation-delay: -7s;
+    }
+
+    @keyframes floatOrb {
+      0% { transform: translate(0, 0) scale(1); }
+      100% { transform: translate(18px, -22px) scale(1.08); }
+    }
+
+    .wrap {
+      position: relative;
+      z-index: 1;
+      max-width: 680px;
+      margin: 0 auto;
+      padding: 18px 14px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .card {
+      position: relative;
+      background: var(--panel);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      box-shadow:
+        0 14px 36px rgba(0, 0, 0, 0.5),
+        inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      overflow: hidden;
+    }
+
+    .card::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 14%;
+      right: 14%;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, rgba(34, 211, 238, 0.65), rgba(168, 85, 247, 0.55), transparent);
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      background: rgba(34, 211, 238, 0.1);
+      border: 1px solid rgba(34, 211, 238, 0.3);
+      color: #a5f3fc;
+    }
+
+    .pulse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 10px var(--emerald);
+      animation: pulse 1.8s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.82); }
+    }
+
+    h1 {
+      font-size: 24px;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+      background: linear-gradient(90deg, #ffffff 0%, #7dd3fc 52%, #c4b5fd 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 6px;
+    }
+
+    .sub {
+      color: var(--muted);
+      font-size: 13.5px;
+      line-height: 1.45;
+    }
+
+    .endpoint-chip {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: rgba(5, 8, 17, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: #bae6fd;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+
+    .btn {
+      width: 100%;
+      border: 0;
+      border-radius: var(--radius-md);
+      padding: 13px 16px;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: transform 0.14s ease, box-shadow 0.2s ease, filter 0.18s ease;
+    }
+
+    .btn:active {
+      transform: scale(0.985);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #06b6d4 0%, #6366f1 55%, #a855f7 100%);
+      color: #ffffff;
+      box-shadow: 0 8px 24px rgba(99, 102, 241, 0.35), 0 0 18px rgba(34, 211, 238, 0.2);
+    }
+
+    .btn-primary:hover {
+      filter: brightness(1.08);
+      box-shadow: 0 10px 28px rgba(99, 102, 241, 0.48), 0 0 24px rgba(34, 211, 238, 0.32);
+    }
+
+    .btn-ghost {
+      background: rgba(15, 23, 42, 0.75);
+      color: #dbeafe;
+      border: 1px solid rgba(125, 211, 252, 0.25);
+    }
+
+    .btn-ghost:hover {
+      border-color: rgba(34, 211, 238, 0.55);
+      background: rgba(23, 37, 68, 0.85);
+    }
+
+    .btn-sm {
+      width: auto;
+      padding: 7px 12px;
+      font-size: 12px;
+      border-radius: var(--radius-sm);
+    }
+
+    .telemetry-grid {
+      margin-top: 12px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .stat-box {
+      background: var(--panel-2);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: var(--radius-md);
+      padding: 12px;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .stat-box:hover {
+      border-color: rgba(34, 211, 238, 0.38);
+      box-shadow: 0 0 16px rgba(34, 211, 238, 0.08);
+    }
+
+    .stat-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+
+    .stat-val {
+      font-size: 16px;
+      font-weight: 800;
+      line-height: 1.25;
+      color: #f8fafc;
+      word-break: break-word;
+    }
+
+    .stat-sub {
+      margin-top: 3px;
+      font-size: 11px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .section-title {
+      font-size: 17px;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+    }
+
+    .section-caption {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .cap-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+
+    @media (min-width: 540px) {
+      .cap-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .cap-card {
+      background: rgba(9, 15, 31, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: var(--radius-md);
+      padding: 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: transform 0.16s ease, border-color 0.2s ease;
+    }
+
+    .cap-card:hover {
+      transform: translateY(-2px);
+      border-color: rgba(34, 211, 238, 0.4);
+    }
+
+    .cap-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .cap-name {
+      font-size: 13.5px;
+      font-weight: 700;
       color: #f1f5f9;
-      font-family: 'Inter', system-ui, sans-serif;
     }
-    .glass-card {
-      background: linear-gradient(180deg, rgba(17, 24, 39, 0.92) 0%, rgba(12, 17, 29, 0.96) 100%);
-      border: 1px solid rgba(51, 65, 85, 0.55);
-      box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.65);
+
+    .cap-tag {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(168, 85, 247, 0.16);
+      border: 1px solid rgba(168, 85, 247, 0.35);
+      color: #e9d5ff;
+      white-space: nowrap;
     }
-    .progress-bar-fill {
-      transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+
+    .cap-desc {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.42;
+    }
+
+    label {
+      display: block;
+      font-size: 12px;
+      font-weight: 700;
+      color: #cbd5e1;
+      margin-bottom: 6px;
+      margin-top: 12px;
+    }
+
+    textarea, input[type="text"] {
+      width: 100%;
+      background: rgba(5, 8, 17, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: var(--radius-md);
+      padding: 11px 12px;
+      color: #f8fafc;
+      font-size: 13px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      outline: none;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    textarea {
+      min-height: 92px;
+      resize: vertical;
+      line-height: 1.45;
+    }
+
+    textarea:focus, input[type="text"]:focus {
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.15);
+    }
+
+    .mode-switch {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      background: rgba(5, 8, 17, 0.85);
+      padding: 5px;
+      border-radius: var(--radius-md);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+    }
+
+    .mode-btn {
+      border: 0;
+      border-radius: var(--radius-sm);
+      padding: 9px 10px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      background: transparent;
+      color: var(--muted);
+      transition: all 0.18s ease;
+    }
+
+    .mode-btn.active {
+      background: linear-gradient(135deg, rgba(6, 182, 212, 0.28), rgba(168, 85, 247, 0.32));
+      color: #ffffff;
+      border: 1px solid rgba(34, 211, 238, 0.45);
+      box-shadow: 0 0 14px rgba(34, 211, 238, 0.16);
+    }
+
+    .toggle-row {
+      margin-top: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 12.5px;
+      color: #cbd5e1;
+    }
+
+    .toggle-row label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0;
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    .stack-actions {
+      margin-top: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .banner {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      font-size: 12.5px;
+      line-height: 1.4;
+      display: none;
+    }
+
+    .banner.show { display: block; }
+    .banner.ok {
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.38);
+      color: #a7f3d0;
+    }
+    .banner.err {
+      background: rgba(244, 63, 94, 0.14);
+      border: 1px solid rgba(244, 63, 94, 0.38);
+      color: #fecdd3;
+    }
+
+    .job-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .job-card {
+      background: rgba(7, 12, 25, 0.85);
+      border: 1px solid rgba(56, 189, 248, 0.22);
+      border-radius: var(--radius-md);
+      padding: 12px;
+    }
+
+    .job-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .job-url {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: #bae6fd;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .stage-pill {
+      font-size: 10.5px;
+      font-weight: 800;
+      padding: 3px 8px;
+      border-radius: 999px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    .stage-queued { background: rgba(245, 158, 11, 0.16); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.35); }
+    .stage-downloading { background: rgba(34, 211, 238, 0.16); color: #a5f3fc; border: 1px solid rgba(34, 211, 238, 0.35); }
+    .stage-uploading { background: rgba(168, 85, 247, 0.18); color: #e9d5ff; border: 1px solid rgba(168, 85, 247, 0.38); }
+    .stage-done { background: rgba(16, 185, 129, 0.16); color: #a7f3d0; border: 1px solid rgba(16, 185, 129, 0.35); }
+
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(30, 41, 59, 0.9);
+      overflow: hidden;
+      margin-top: 8px;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--cyan), var(--violet), var(--emerald));
+      background-size: 200% 100%;
+      animation: shimmerBar 2.2s linear infinite;
+      transition: width 0.35s ease;
+    }
+
+    @keyframes shimmerBar {
+      0% { background-position: 0% 50%; }
+      100% { background-position: 200% 50%; }
+    }
+
+    .job-meta {
+      margin-top: 6px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .empty-msg {
+      padding: 16px;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--muted);
+      border: 1px dashed rgba(148, 163, 184, 0.22);
+      border-radius: var(--radius-md);
+    }
+
+    .log-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .log-item {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: rgba(6, 10, 22, 0.75);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .log-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-weight: 700;
+      color: #e2e8f0;
+    }
+
+    .log-sub {
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      word-break: break-all;
     }
   </style>
 </head>
-<body class="min-h-screen antialiased selection:bg-indigo-500/30 selection:text-indigo-200 overflow-x-hidden">
-  <!-- Subtle top ambient glow -->
-  <div class="pointer-events-none fixed inset-x-0 top-0 h-72 bg-gradient-to-b from-indigo-600/15 via-cyan-500/5 to-transparent -z-10"></div>
+<body>
+  <div class="fx-layer">
+    <canvas id="gridCanvas"></canvas>
+    <div class="orb orb-cyan"></div>
+    <div class="orb orb-violet"></div>
+    <div class="orb orb-emerald"></div>
+  </div>
 
-  <div class="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
-    <!-- Top Header & Backend Telemetry Bar -->
-    <header class="glass-card rounded-2xl p-4 sm:p-6">
-      <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div class="space-y-1.5">
-          <div class="inline-flex items-center gap-2 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-xs font-medium text-indigo-300">
-            <span class="h-2 w-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            Telegram Bot Mirror • Web Control Plane
-          </div>
-          <h1 class="text-xl font-bold tracking-tight text-white sm:text-2xl lg:text-3xl">
-            Shadow URL Uploader
-          </h1>
-          <p class="text-xs text-slate-400 sm:text-sm">
-            Dispatch links, inspect queue/disk status, track live download &amp; upload stages, and review completed transfers just like in Telegram.
-          </p>
-        </div>
-
-        <!-- Backend Target & Live Ping Controls -->
-        <div class="flex flex-col sm:flex-row sm:items-center gap-2.5">
-          <div class="flex items-center gap-2 rounded-xl border border-slate-700/80 bg-surface-950/90 px-3 py-2 text-xs font-mono text-slate-300">
-            <span class="text-slate-500">API:</span>
-            <span id="headerBackendUrl" class="truncate max-w-[190px] sm:max-w-[230px]">https://shadow-url-eight.vercel.app</span>
-          </div>
-          <button
-            id="pingBackendBtn"
-            type="button"
-            class="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 bg-surface-800 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-surface-700 active:scale-[0.99] transition cursor-pointer"
-          >
-            <svg id="pingIcon" class="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-            Test Connection &amp; Refresh Status
-          </button>
-        </div>
+  <main class="wrap">
+    <!-- Hero & Live Telemetry Deck -->
+    <section class="card">
+      <div class="badge-row">
+        <span class="pill"><span class="pulse-dot"></span> Command Deck • v2.4</span>
+        <span class="pill" id="backendBadge">API: SYNCING</span>
+      </div>
+      <h1>Shadow URL Uploader</h1>
+      <p class="sub">
+        Futuristic web control deck mirrored to your Telegram bot pipeline. Submit links, track live download &amp; upload stages, and monitor scheduler telemetry.
+      </p>
+      <div class="endpoint-chip">
+        <span>ENDPOINT</span>
+        <span id="endpointDisplay">https://shadow-url-eight.vercel.app</span>
       </div>
 
-      <!-- Live Status Pills Row -->
-      <div id="backendTelemetryStrip" class="mt-4 pt-4 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-        <div class="rounded-xl bg-surface-950/80 border border-slate-800/90 px-3 py-2.5">
-          <div class="text-slate-400">Connection Mode</div>
-          <div id="connModeBadge" class="mt-1 font-semibold text-amber-300 flex items-center gap-1.5">
-            <span class="h-2 w-2 rounded-full bg-amber-400"></span>
-            Checking...
-          </div>
-        </div>
-        <div class="rounded-xl bg-surface-950/80 border border-slate-800/90 px-3 py-2.5">
-          <div class="text-slate-400">Free /tmp Space</div>
-          <div id="freeDiskVal" class="mt-1 font-mono font-semibold text-emerald-300">~420.0 MB</div>
-        </div>
-        <div class="rounded-xl bg-surface-950/80 border border-slate-800/90 px-3 py-2.5">
-          <div class="text-slate-400">Scheduler Slots</div>
-          <div id="schedulerSlotsVal" class="mt-1 font-mono font-semibold text-indigo-300">0 Run • 0 Queue</div>
-        </div>
-        <div class="rounded-xl bg-surface-950/80 border border-slate-800/90 px-3 py-2.5">
-          <div class="text-slate-400">Large Chunking</div>
-          <div class="mt-1 font-mono font-semibold text-cyan-300">&gt;200 MB → 200 MB parts</div>
-        </div>
-      </div>
-    </header>
-
-    <!-- 1. CAPABILITIES & FEATURES SHOWCASE -->
-    <section aria-labelledby="capabilitiesHeading" class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 id="capabilitiesHeading" class="text-base font-semibold text-white sm:text-lg">
-            Bot Capabilities &amp; Pipeline Features
-          </h2>
-          <p class="text-xs text-slate-400">
-            Everything your Telegram backend handles automatically under the hood.
-          </p>
-        </div>
-        <span class="text-[11px] font-mono uppercase tracking-wider text-slate-500">6 Core Modules</span>
-      </div>
-
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-        <!-- YouTube -->
-        <article class="glass-card rounded-2xl p-4 hover:border-indigo-500/40 transition">
-          <div class="flex items-center justify-between mb-2.5">
-            <span class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-rose-500/15 text-rose-400 border border-rose-500/25">
-              <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>
-            </span>
-            <span class="rounded-full bg-rose-500/10 border border-rose-500/20 px-2.5 py-0.5 text-[11px] font-medium text-rose-300">yt-dlp</span>
-          </div>
-          <h3 class="text-sm font-semibold text-white">YouTube Downloads</h3>
-          <p class="mt-1 text-xs leading-relaxed text-slate-400">
-            Fetches videos and shorts via <code class="text-slate-300">yt_downloader.py</code> with player-client rotation, automatic format fallbacks, optional cookies, and proxy support.
-          </p>
-        </article>
-
-        <!-- Bunkr -->
-        <article class="glass-card rounded-2xl p-4 hover:border-indigo-500/40 transition">
-          <div class="flex items-center justify-between mb-2.5">
-            <span class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/25">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M9 19l3 3m0 0l3-3m-3 3V10" /></svg>
-            </span>
-            <span class="rounded-full bg-amber-500/10 border border-amber-500/20 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">/f/ &amp; /a/</span>
-          </div>
-          <h3 class="text-sm font-semibold text-white">Bunkr Single &amp; Album Links</h3>
-          <p class="mt-1 text-xs leading-relaxed text-slate-400">
-            Resolves <code class="text-slate-300">/f/</code> file pages and <code class="text-slate-300">/a/</code> albums via <code class="text-slate-300">bunkr_handler.py</code>, signing media URLs with HTML tag fallbacks and safe chunked streaming.
-          </p>
-        </article>
-
-        <!-- Direct & ZIP -->
-        <article class="glass-card rounded-2xl p-4 hover:border-indigo-500/40 transition">
-          <div class="flex items-center justify-between mb-2.5">
-            <span class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-300 border border-cyan-500/25">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" /></svg>
-            </span>
-            <span class="rounded-full bg-cyan-500/10 border border-cyan-500/20 px-2.5 py-0.5 text-[11px] font-medium text-cyan-300">Batch &amp; /unzip</span>
-          </div>
-          <h3 class="text-sm font-semibold text-white">Direct Media &amp; ZIP Archives</h3>
-          <p class="mt-1 text-xs leading-relaxed text-slate-400">
-            Extracts multi-link batches from messages, probes file sizes and byte ranges, and handles <code class="text-slate-300">/unzip</code> archives with immediate temp cleanup.
-          </p>
-        </article>
-
-        <!-- Space Scheduler -->
-        <article class="glass-card rounded-2xl p-4 hover:border-indigo-500/40 transition">
-          <div class="flex items-center justify-between mb-2.5">
-            <span class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-300 border border-indigo-500/25">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4" /></svg>
-            </span>
-            <span class="rounded-full bg-indigo-500/10 border border-indigo-500/20 px-2.5 py-0.5 text-[11px] font-medium text-indigo-300">200 MB Parts</span>
-          </div>
-          <h3 class="text-sm font-semibold text-white">Space-Aware Disk Scheduling</h3>
-          <p class="mt-1 text-xs leading-relaxed text-slate-400">
-            Tracks free disk headroom and reserved bytes in <code class="text-slate-300">space_scheduler.py</code>, splitting files over 200 MB into 200 MB parts so disk space never overflows.
-          </p>
-        </article>
-
-        <!-- Live Progress & Cancel -->
-        <article class="glass-card rounded-2xl p-4 hover:border-indigo-500/40 transition">
-          <div class="flex items-center justify-between mb-2.5">
-            <span class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
-            </span>
-            <span class="rounded-full bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">Real-Time</span>
-          </div>
-          <h3 class="text-sm font-semibold text-white">Live Progress &amp; Cancellation</h3>
-          <p class="mt-1 text-xs leading-relaxed text-slate-400">
-            Displays transfer speed, percentage, byte counters, and stage transitions with instant job cancellation and <code class="text-slate-300">/status</code> or <code class="text-slate-300">/queue</code> snapshots.
-          </p>
-        </article>
-
-        <!-- Thumbnails & Streamable Uploads -->
-        <article class="glass-card rounded-2xl p-4 hover:border-indigo-500/40 transition">
-          <div class="flex items-center justify-between mb-2.5">
-            <span class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-purple-500/15 text-purple-300 border border-purple-500/25">
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
-            </span>
-            <span class="rounded-full bg-purple-500/10 border border-purple-500/20 px-2.5 py-0.5 text-[11px] font-medium text-purple-300">FFmpeg + Stream</span>
-          </div>
-          <h3 class="text-sm font-semibold text-white">Thumbnails &amp; Streamable Upload</h3>
-          <p class="mt-1 text-xs leading-relaxed text-slate-400">
-            Generates video thumbnails via <code class="text-slate-300">media_preview.py</code> and uploads streamable media using Bot API or user-session transfer for oversized files.
-          </p>
-        </article>
-      </div>
-    </section>
-
-    <!-- 2. LINK INPUT & DISPATCH PANEL + LIVE STAGE LEGEND -->
-    <section aria-labelledby="dispatchHeading" class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-      <div class="lg:col-span-7 glass-card rounded-2xl p-5 sm:p-6 space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 id="dispatchHeading" class="text-base font-semibold text-white sm:text-lg">
-              Link Input &amp; Job Dispatch
-            </h2>
-            <p class="text-xs text-slate-400">
-              Paste one or multiple URLs (YouTube, Bunkr <code class="text-slate-300">/f/</code> or <code class="text-slate-300">/a/</code>, direct files, or <code class="text-slate-300">.zip</code>).
-            </p>
-          </div>
-          <button
-            id="fillSampleBtn"
-            type="button"
-            class="rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1.5 text-xs font-medium text-indigo-300 hover:bg-indigo-500/20 transition cursor-pointer"
-          >
-            Load Sample Batch
-          </button>
-        </div>
-
-        <form id="dispatchForm" class="space-y-4">
-          <div>
-            <label for="urlsInput" class="block text-xs font-medium text-slate-300 mb-1.5">
-              Target URL(s) — one per line or separated by spaces
-            </label>
-            <textarea
-              id="urlsInput"
-              rows="3"
-              placeholder="https://youtu.be/xvT1jH8B9AM&#10;https://bunkr.cr/f/EDN0M6KC3Qjbo"
-              class="w-full rounded-xl border border-slate-700/90 bg-surface-950/90 px-3.5 py-2.5 text-xs sm:text-sm font-mono text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
-            ></textarea>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div>
-              <label for="modeSelect" class="block text-xs font-medium text-slate-300 mb-1.5">
-                Dispatch Mode
-              </label>
-              <div class="grid grid-cols-2 gap-2 rounded-xl border border-slate-700/90 bg-surface-950/90 p-1">
-                <button
-                  id="modeAutoBtn"
-                  type="button"
-                  data-mode-val="auto"
-                  class="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white transition cursor-pointer"
-                >
-                  Auto Link
-                </button>
-                <button
-                  id="modeUnzipBtn"
-                  type="button"
-                  data-mode-val="unzip"
-                  class="rounded-lg px-3 py-2 text-xs font-semibold text-slate-300 hover:text-white transition cursor-pointer"
-                >
-                  Unzip Archive
-                </button>
-              </div>
-              <select id="modeSelect" class="sr-only" aria-label="Dispatch Mode">
-                <option value="auto" selected>Auto Link (YouTube / Bunkr / Direct)</option>
-                <option value="unzip">Unzip Archive (/unzip &lt;url&gt;)</option>
-              </select>
-            </div>
-
-            <div>
-              <label for="chatIdInput" class="block text-xs font-medium text-slate-300 mb-1.5">
-                Telegram Chat ID Override <span class="text-slate-500">(optional)</span>
-              </label>
-              <input
-                id="chatIdInput"
-                type="text"
-                inputmode="numeric"
-                placeholder="Defaults to server OWNER_ID"
-                class="w-full rounded-xl border border-slate-700/90 bg-surface-950/90 px-3.5 py-2.5 text-xs sm:text-sm font-mono text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
-              />
-            </div>
-          </div>
-
-          <!-- Backend Endpoint & Auto-Poll Controls -->
-          <div class="rounded-xl border border-slate-800 bg-surface-950/70 p-3 space-y-3">
-            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <label for="backendUrlInput" class="text-[11px] font-medium text-slate-400">
-                Backend Base URL (uses <code class="font-mono text-slate-300">/api/web/status</code> &amp; <code class="font-mono text-slate-300">/api/web/submit</code>)
-              </label>
-              <div class="flex flex-wrap items-center gap-3">
-                <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
-                  <input id="autoPollToggle" type="checkbox" checked class="rounded border-slate-600 bg-surface-800 text-cyan-500 focus:ring-cyan-500" />
-                  <span>Auto-poll (4s)</span>
-                </label>
-                <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
-                  <input id="liveSimToggle" type="checkbox" checked class="rounded border-slate-600 bg-surface-800 text-indigo-500 focus:ring-indigo-500" />
-                  <span>Live stage progress</span>
-                </label>
-              </div>
-            </div>
-            <input
-              id="backendUrlInput"
-              type="url"
-              value="https://shadow-url-eight.vercel.app"
-              class="w-full rounded-lg border border-slate-800 bg-surface-900 px-3 py-2 text-xs font-mono text-slate-200 focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
-
-          <!-- Notice Banner for CORS / Backend Behavior -->
-          <div id="dispatchNotice" class="hidden rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed"></div>
-
-          <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
-            <button
-              id="submitJobBtn"
-              type="submit"
-              class="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-[0.99] px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-600/25 transition cursor-pointer"
-            >
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
-              </svg>
-              Send to Bot (/api/web/submit)
-            </button>
-            <button
-              id="queryStatusBtn"
-              type="button"
-              class="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 bg-surface-800 hover:bg-surface-700 px-4 py-2.5 text-xs sm:text-sm font-medium text-slate-200 transition cursor-pointer"
-            >
-              Refresh Status
-            </button>
-          </div>
-        </form>
-      </div>
-
-      <!-- Stage Pipeline & Telegram Parity Card -->
-      <div class="lg:col-span-5 glass-card rounded-2xl p-5 sm:p-6 flex flex-col justify-between space-y-4">
-        <div class="space-y-3">
-          <h2 class="text-base font-semibold text-white sm:text-lg">
-            How Web Mirrors Telegram
-          </h2>
-          <p class="text-xs text-slate-400 leading-relaxed">
-            Every submitted link moves through the exact same lifecycle stages reported by your Telegram progress tracker:
-          </p>
-
-          <ol class="space-y-2.5 pt-1">
-            <li class="flex items-start gap-3 rounded-xl bg-surface-950/75 border border-slate-800/80 p-3">
-              <span class="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-amber-500/15 text-amber-300 text-xs font-mono font-semibold border border-amber-500/30">1</span>
-              <div>
-                <div class="text-xs font-semibold text-amber-300">Resolving / Queued</div>
-                <div class="text-[11px] text-slate-400">Checks space scheduler headroom, probes remote headers or resolves Bunkr/YouTube metadata.</div>
-              </div>
-            </li>
-            <li class="flex items-start gap-3 rounded-xl bg-surface-950/75 border border-slate-800/80 p-3">
-              <span class="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-sky-500/15 text-sky-300 text-xs font-mono font-semibold border border-sky-500/30">2</span>
-              <div>
-                <div class="text-xs font-semibold text-sky-300">Downloading</div>
-                <div class="text-[11px] text-slate-400">Streams media or 200 MB range parts into <code class="text-slate-300">/tmp</code> with live speed &amp; percentage updates.</div>
-              </div>
-            </li>
-            <li class="flex items-start gap-3 rounded-xl bg-surface-950/75 border border-slate-800/80 p-3">
-              <span class="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-purple-500/15 text-purple-300 text-xs font-mono font-semibold border border-purple-500/30">3</span>
-              <div>
-                <div class="text-xs font-semibold text-purple-300">Uploading (Bot API / User Session)</div>
-                <div class="text-[11px] text-slate-400">Generates video thumbnails and uploads streamable parts or files to Telegram.</div>
-              </div>
-            </li>
-            <li class="flex items-start gap-3 rounded-xl bg-surface-950/75 border border-slate-800/80 p-3">
-              <span class="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-300 text-xs font-mono font-semibold border border-emerald-500/30">4</span>
-              <div>
-                <div class="text-xs font-semibold text-emerald-300">Done</div>
-                <div class="text-[11px] text-slate-400">Cleans up temporary folders and records the transfer in the Completed History log.</div>
-              </div>
-            </li>
-          </ol>
-        </div>
-
-        <div class="rounded-xl border border-slate-800 bg-surface-950/90 px-3.5 py-2.5 flex items-center justify-between text-xs">
-          <span class="text-slate-400">Active Jobs in Console</span>
-          <span id="activeJobsCounter" class="font-mono font-semibold text-white">0</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- 3. LIVE JOB PROGRESS CARDS -->
-    <section aria-labelledby="activeJobsHeading" class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 id="activeJobsHeading" class="text-base font-semibold text-white sm:text-lg">
-            Live Jobs &amp; Progress
-          </h2>
-          <p class="text-xs text-slate-400">
-            Polls <code class="font-mono text-slate-300">/api/web/status</code> for server active/queued jobs alongside live stage progress bars and cancel controls.
-          </p>
-        </div>
-        <div class="flex items-center gap-2">
-          <span id="lastPollIndicator" class="text-[11px] font-mono text-slate-500">Polling ready</span>
-          <button
-            id="clearFinishedActiveBtn"
-            type="button"
-            class="rounded-lg border border-slate-700 bg-surface-850 hover:bg-surface-800 px-3 py-1.5 text-xs font-medium text-slate-300 transition cursor-pointer"
-          >
-            Clear Finished
-          </button>
-        </div>
-      </div>
-
-      <!-- Server Queue & Active Snapshot Bar -->
-      <div id="serverSnapshotCard" class="glass-card rounded-2xl p-4 space-y-2.5 border border-slate-800">
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span class="font-semibold text-slate-200 flex items-center gap-2">
-            <span class="h-2 w-2 rounded-full bg-cyan-400"></span>
-            Server Scheduler State (<code class="font-mono text-cyan-300">GET /api/web/status</code>)
-          </span>
-          <span id="serverQueueMeta" class="font-mono text-[11px] text-slate-400">Reserved: 0 B • Large Active: No</span>
-        </div>
-        <div id="serverJobsChips" class="flex flex-wrap gap-2 text-xs font-mono">
-          <span class="text-slate-500 text-xs font-sans">No server jobs reported yet.</span>
-        </div>
-      </div>
-
-      <div id="activeJobsContainer" class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <!-- Empty state rendered by JS -->
-      </div>
-    </section>
-
-    <!-- 4. DONE / COMPLETED HISTORY LOG -->
-    <section aria-labelledby="historyHeading" class="glass-card rounded-2xl p-5 sm:p-6 space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 id="historyHeading" class="text-base font-semibold text-white sm:text-lg">
-            Completed &amp; Activity Log
-          </h2>
-          <p class="text-xs text-slate-400">
-            Mirror of completed uploads, status snapshots, and cancelled/failed attempts.
-          </p>
-        </div>
-        <button
-          id="clearHistoryBtn"
-          type="button"
-          class="rounded-lg border border-slate-700 bg-surface-850 hover:bg-surface-800 px-3 py-1.5 text-xs font-medium text-slate-300 transition cursor-pointer"
-        >
-          Clear Log
+      <div class="stack-actions">
+        <button class="btn btn-ghost" id="btnTestConn" type="button">
+          ⟳ Test Connection &amp; Refresh Status
         </button>
       </div>
 
-      <div id="historyContainer" class="divide-y divide-slate-800/80 rounded-xl border border-slate-800/90 bg-surface-950/75 overflow-hidden">
-        <!-- History rows rendered by JS -->
+      <div class="telemetry-grid">
+        <div class="stat-box">
+          <div class="stat-label">Connection Mode</div>
+          <div class="stat-val" id="connModeVal">Checking...</div>
+          <div class="stat-sub" id="connSubVal">GET /api/web/status</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Free /tmp Space</div>
+          <div class="stat-val" id="freeDiskVal">~230.8 MB</div>
+          <div class="stat-sub" id="reservedVal">Reserved: 0.0 B</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Scheduler Slots</div>
+          <div class="stat-val" id="slotsVal">0 Run • 0 Queue</div>
+          <div class="stat-sub" id="largeFlagVal">Large &gt;200MB: Idle</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Large Chunking</div>
+          <div class="stat-val">&gt;200 MB → 200 MB</div>
+          <div class="stat-sub">Range split + cleanup</div>
+        </div>
       </div>
     </section>
-  </div>
+
+    <!-- Link Input & Dispatch -->
+    <section class="card">
+      <div class="section-head">
+        <div>
+          <div class="section-title">Link Input &amp; Job Dispatch</div>
+          <div class="section-caption">Paste single or batch URLs for YouTube, Bunkr /f/ &amp; /a/, direct media, or .zip.</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btnSample" type="button">Load Sample Batch</button>
+      </div>
+
+      <label for="urlInput">Target URL(s) — one per line or separated by spaces</label>
+      <textarea id="urlInput" placeholder="https://youtu.be/xvT1jH8B9AM&#10;https://bunkr.cr/f/EDN0M6KC3Qjbo"></textarea>
+
+      <label>Dispatch Mode</label>
+      <div class="mode-switch" role="tablist">
+        <button class="mode-btn active" id="modeAuto" type="button" data-mode="auto">Auto Link</button>
+        <button class="mode-btn" id="modeUnzip" type="button" data-mode="unzip">Unzip Archive</button>
+      </div>
+
+      <label for="chatIdInput">Telegram Chat ID Override (optional)</label>
+      <input type="text" id="chatIdInput" inputmode="numeric" placeholder="Defaults to server OWNER_ID" />
+
+      <label for="baseUrlInput">Backend Base URL (uses /api/web/status &amp; /api/web/submit)</label>
+      <div class="toggle-row" style="margin-bottom: 8px;">
+        <label><input type="checkbox" id="chkPoll" checked /> Auto-poll (4s)</label>
+        <label><input type="checkbox" id="chkStageSim" checked /> Live stage progress</label>
+      </div>
+      <input type="text" id="baseUrlInput" value="https://shadow-url-eight.vercel.app" />
+
+      <div class="stack-actions">
+        <button class="btn btn-primary" id="btnSubmit" type="button">
+          ▲ Send to Bot (/api/web/submit)
+        </button>
+        <button class="btn btn-ghost" id="btnRefresh" type="button">
+          Refresh Status
+        </button>
+      </div>
+
+      <div class="banner" id="statusBanner"></div>
+    </section>
+
+    <!-- Live Job Progress & Stage Mirror -->
+    <section class="card">
+      <div class="section-head">
+        <div>
+          <div class="section-title">Live Progress &amp; Active Jobs</div>
+          <div class="section-caption">Mirrors Queued → Downloading → Uploading → Done stages.</div>
+        </div>
+        <span class="pill" id="activeCountPill">0 ACTIVE</span>
+      </div>
+      <div class="job-list" id="jobList">
+        <div class="empty-msg">No active dispatches yet. Submit a link above to start tracking.</div>
+      </div>
+    </section>
+
+    <!-- Bot Capabilities -->
+    <section class="card">
+      <div class="section-head">
+        <div>
+          <div class="section-title">Bot Capabilities &amp; Pipeline Features</div>
+          <div class="section-caption">Everything your serverless Python backend handles automatically.</div>
+        </div>
+        <span class="pill">6 CORE MODULES</span>
+      </div>
+      <div class="cap-grid">
+        <div class="cap-card">
+          <div class="cap-top">
+            <span class="cap-name">YouTube Downloads</span>
+            <span class="cap-tag">yt-dlp</span>
+          </div>
+          <p class="cap-desc">Multi-client &amp; format fallback with optional cookies, proxy routing, and video metadata.</p>
+        </div>
+        <div class="cap-card">
+          <div class="cap-top">
+            <span class="cap-name">Bunkr Files &amp; Albums</span>
+            <span class="cap-tag">/f/ &amp; /a/</span>
+          </div>
+          <p class="cap-desc">Resolves single files and full albums via jsCDN / signing API with range streaming.</p>
+        </div>
+        <div class="cap-card">
+          <div class="cap-top">
+            <span class="cap-name">ZIP Archive Extraction</span>
+            <span class="cap-tag">/unzip</span>
+          </div>
+          <p class="cap-desc">Safely unpacks ZIP archives without path traversal and uploads each file cleanly.</p>
+        </div>
+        <div class="cap-card">
+          <div class="cap-top">
+            <span class="cap-name">Space-Aware Queue</span>
+            <span class="cap-tag">Scheduler</span>
+          </div>
+          <p class="cap-desc">Tracks free /tmp bytes, reserves task space, and splits &gt;200 MB streams into 200 MB parts.</p>
+        </div>
+        <div class="cap-card">
+          <div class="cap-top">
+            <span class="cap-name">Streamable Previews</span>
+            <span class="cap-tag">Thumbnails</span>
+          </div>
+          <p class="cap-desc">Extracts frame previews or preview cards with dimensions and duration for Telegram.</p>
+        </div>
+        <div class="cap-card">
+          <div class="cap-top">
+            <span class="cap-name">Dual Telegram Upload</span>
+            <span class="cap-tag">Bot + Session</span>
+          </div>
+          <p class="cap-desc">Uses Bot API for standard files and user session support for larger media transfers.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Completed Activity Log -->
+    <section class="card">
+      <div class="section-head">
+        <div>
+          <div class="section-title">Dispatch &amp; Completion Log</div>
+          <div class="section-caption">Recent submissions and status events from this session.</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btnClearLog" type="button">Clear</button>
+      </div>
+      <div class="log-list" id="logList">
+        <div class="empty-msg">No recent activity logged yet.</div>
+      </div>
+    </section>
+  </main>
 
   <script>
-    (function () {
-      const DEFAULT_BASE = 'https://shadow-url-eight.vercel.app';
+    // Animated futuristic cyber-grid canvas
+    (function initGrid() {
+      const canvas = document.getElementById("gridCanvas");
+      const ctx = canvas.getContext("2d");
+      let w = 0, h = 0, offset = 0;
 
-      // State
-      const jobs = new Map();
-      let serverSnapshot = {
-        running_count: 0,
-        queued_count: 0,
-        reserved_space: '0 B',
-        free_disk: '0 B',
-        large_task_active: false,
-        active_jobs: [],
-        queued_items: [],
-      };
-      let historyItems = [
-        {
-          id: 'hist-init-1',
-          title: 'KALYANI (with Shreya Ghoshal) OFFICIAL MUSIC VIDEO.mp4',
-          url: 'https://youtu.be/xvT1jH8B9AM',
-          sourceType: 'YouTube',
-          sizeText: '23.4 MB',
-          durationText: '14s',
-          status: 'Done',
-          detail: 'Uploaded via yt-dlp • Streamable video sent',
-          timestamp: 'Ready',
-        },
-        {
-          id: 'hist-init-2',
-          title: 'bunkr_media_part01of02.mp4',
-          url: 'https://bunkr.cr/f/EDN0M6KC3Qjbo',
-          sourceType: 'Bunkr',
-          sizeText: '200.0 MB',
-          durationText: '42s',
-          status: 'Done',
-          detail: 'Chunked 200 MB part • User session upload',
-          timestamp: 'Ready',
-        },
-      ];
+      function resize() {
+        w = canvas.width = window.innerWidth;
+        h = canvas.height = window.innerHeight;
+      }
+      window.addEventListener("resize", resize);
+      resize();
 
-      // DOM elements
-      const headerBackendUrl = document.getElementById('headerBackendUrl');
-      const backendUrlInput = document.getElementById('backendUrlInput');
-      const pingBackendBtn = document.getElementById('pingBackendBtn');
-      const pingIcon = document.getElementById('pingIcon');
-      const connModeBadge = document.getElementById('connModeBadge');
-      const freeDiskVal = document.getElementById('freeDiskVal');
-      const schedulerSlotsVal = document.getElementById('schedulerSlotsVal');
-      const activeJobsCounter = document.getElementById('activeJobsCounter');
-      const lastPollIndicator = document.getElementById('lastPollIndicator');
-      const serverQueueMeta = document.getElementById('serverQueueMeta');
-      const serverJobsChips = document.getElementById('serverJobsChips');
+      function draw() {
+        ctx.clearRect(0, 0, w, h);
+        const step = 38;
+        offset = (offset + 0.35) % step;
 
-      const dispatchForm = document.getElementById('dispatchForm');
-      const urlsInput = document.getElementById('urlsInput');
-      const modeSelect = document.getElementById('modeSelect');
-      const modeAutoBtn = document.getElementById('modeAutoBtn');
-      const modeUnzipBtn = document.getElementById('modeUnzipBtn');
-      const chatIdInput = document.getElementById('chatIdInput');
-      const autoPollToggle = document.getElementById('autoPollToggle');
-      const liveSimToggle = document.getElementById('liveSimToggle');
-      const dispatchNotice = document.getElementById('dispatchNotice');
-      const fillSampleBtn = document.getElementById('fillSampleBtn');
-      const queryStatusBtn = document.getElementById('queryStatusBtn');
-      const clearFinishedActiveBtn = document.getElementById('clearFinishedActiveBtn');
-      const clearHistoryBtn = document.getElementById('clearHistoryBtn');
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.085)";
+        ctx.lineWidth = 1;
 
-      const activeJobsContainer = document.getElementById('activeJobsContainer');
-      const historyContainer = document.getElementById('historyContainer');
-
-      function setDispatchMode(nextMode) {
-        const clean = nextMode === 'unzip' ? 'unzip' : 'auto';
-        modeSelect.value = clean;
-        if (clean === 'unzip') {
-          modeUnzipBtn.className = 'rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white transition cursor-pointer';
-          modeAutoBtn.className = 'rounded-lg px-3 py-2 text-xs font-semibold text-slate-300 hover:text-white transition cursor-pointer';
-        } else {
-          modeAutoBtn.className = 'rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white transition cursor-pointer';
-          modeUnzipBtn.className = 'rounded-lg px-3 py-2 text-xs font-semibold text-slate-300 hover:text-white transition cursor-pointer';
+        for (let x = (w % step) / 2; x < w; x += step) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, h);
+          ctx.stroke();
         }
+        for (let y = offset - step; y < h; y += step) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(w, y);
+          ctx.stroke();
+        }
+        requestAnimationFrame(draw);
+      }
+      draw();
+    })();
+
+    const state = {
+      mode: "auto",
+      jobs: [],
+      logs: [],
+      pollTimer: null,
+      simTimer: null
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function getBaseUrl() {
+      const raw = ($("baseUrlInput").value || "https://shadow-url-eight.vercel.app").trim().replace(/\/+$/, "");
+      $("endpointDisplay").textContent = raw || "https://shadow-url-eight.vercel.app";
+      return raw || "https://shadow-url-eight.vercel.app";
+    }
+
+    function showBanner(msg, kind = "ok") {
+      const el = $("statusBanner");
+      el.textContent = msg;
+      el.className = `banner show ${kind}`;
+    }
+
+    function addLog(title, detail) {
+      const stamp = new Date().toLocaleTimeString([], { hour12: false });
+      state.logs.unshift({ stamp, title, detail });
+      state.logs = state.logs.slice(0, 25);
+      renderLogs();
+    }
+
+    function renderLogs() {
+      const el = $("logList");
+      if (!state.logs.length) {
+        el.innerHTML = `<div class="empty-msg">No recent activity logged yet.</div>`;
+        return;
+      }
+      el.innerHTML = state.logs.map((item) => `
+        <div class="log-item">
+          <div class="log-head">
+            <span>${escapeHtml(item.title)}</span>
+            <span>${escapeHtml(item.stamp)}</span>
+          </div>
+          <div class="log-sub">${escapeHtml(item.detail)}</div>
+        </div>
+      `).join("");
+    }
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function renderJobs() {
+      const el = $("jobList");
+      const activeCount = state.jobs.filter((j) => j.stage !== "Done").length;
+      $("activeCountPill").textContent = `${activeCount} ACTIVE`;
+
+      if (!state.jobs.length) {
+        el.innerHTML = `<div class="empty-msg">No active dispatches yet. Submit a link above to start tracking.</div>`;
+        return;
       }
 
-      modeAutoBtn.addEventListener('click', () => setDispatchMode('auto'));
-      modeUnzipBtn.addEventListener('click', () => setDispatchMode('unzip'));
-      function classifyUrl(url) {
-        const lower = url.toLowerCase();
-        if (lower.includes('youtu.be/') || lower.includes('youtube.com/')) {
-          return { type: 'YouTube', accent: 'text-rose-300 bg-rose-500/15 border-rose-500/30', totalBytes: 28 * 1024 * 1024 };
+      el.innerHTML = state.jobs.map((job) => {
+        const cls =
+          job.stage === "Done" ? "stage-done" :
+          job.stage === "Uploading" ? "stage-uploading" :
+          job.stage === "Downloading" ? "stage-downloading" : "stage-queued";
+        return `
+          <div class="job-card">
+            <div class="job-top">
+              <span class="job-url" title="${escapeHtml(job.url)}">${escapeHtml(job.url)}</span>
+              <span class="stage-pill ${cls}">${escapeHtml(job.stage)}</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" style="width: ${Math.min(100, Math.max(4, job.pct))}%"></div>
+            </div>
+            <div class="job-meta">
+              <span>Mode: ${escapeHtml(job.mode)}</span>
+              <span>${Math.round(job.pct)}% • ${escapeHtml(job.note || "Dispatched")}</span>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function tickStageSimulation() {
+      if (!$("chkStageSim").checked) return;
+      let changed = false;
+      for (const job of state.jobs) {
+        if (job.stage === "Done") continue;
+        changed = true;
+        if (job.pct < 25) {
+          job.stage = "Queued";
+          job.pct += 8;
+          job.note = "Queued in bot";
+        } else if (job.pct < 72) {
+          job.stage = "Downloading";
+          job.pct += 9;
+          job.note = "Downloading stream";
+        } else if (job.pct < 100) {
+          job.stage = "Uploading";
+          job.pct = Math.min(100, job.pct + 10);
+          job.note = "Uploading to Telegram";
+          if (job.pct >= 100) {
+            job.stage = "Done";
+            job.note = "Dispatched & complete";
+            addLog("Job Stage Complete", `${job.url} (${job.mode})`);
+          }
         }
-        if (lower.includes('bunkr')) {
-          return { type: 'Bunkr', accent: 'text-amber-300 bg-amber-500/15 border-amber-500/30', totalBytes: 245 * 1024 * 1024 };
-        }
-        if (lower.endsWith('.zip') || lower.includes('/unzip')) {
-          return { type: 'ZIP Archive', accent: 'text-cyan-300 bg-cyan-500/15 border-cyan-500/30', totalBytes: 96 * 1024 * 1024 };
-        }
-        return { type: 'Direct Media', accent: 'text-indigo-300 bg-indigo-500/15 border-indigo-500/30', totalBytes: 64 * 1024 * 1024 };
       }
+      if (changed) renderJobs();
+    }
 
-      function inferTitle(url, type) {
-        try {
-          const u = new URL(url);
-          const seg = u.pathname.split('/').filter(Boolean).pop();
-          if (seg && seg.length > 1) {
-      function getBaseEndpoint() {
-        const raw = (backendUrlInput.value || DEFAULT_BASE).trim().replace(/\/+$/, '');
-        try {
-          const u = new URL(raw.startsWith('http') ? raw : `https://${raw}`);
-          const cleanedPath = u.pathname.replace(/\/api\/(web\/)?(submit|status|index)$/i, '').replace(/\/+$/, '');
-          return `${u.origin}${cleanedPath}`;
-        } catch {
-          return DEFAULT_BASE;
-        }
-      }
+    async function refreshStatus(showFeedback = false) {
+      const base = getBaseUrl();
+      $("connModeVal").textContent = "Checking...";
+      $("backendBadge").textContent = "API: CHECKING";
+      try {
+        const res = await fetch(`${base}/api/web/status`, { method: "GET" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
 
-      function getStatusEndpoint() {
-        return `${getBaseEndpoint()}/api/web/status`;
-      }
+        $("connModeVal").textContent = "Live Backend";
+        $("connSubVal").textContent = `OK • Missing vars: ${(data.missing_vars || []).length}`;
+        $("backendBadge").textContent = "API: ONLINE";
 
-      function getSubmitEndpoint() {
-        return `${getBaseEndpoint()}/api/web/submit`;
-      }
+        if (data.free_disk) $("freeDiskVal").textContent = data.free_disk;
+        if (data.reserved_space) $("reservedVal").textContent = `Reserved: ${data.reserved_space}`;
 
-      function getWebhookEndpoint() {
-        return `${getBaseEndpoint()}/api/index`;
-      }
+        const runC = data.running_count ?? 0;
+        const qC = data.queued_count ?? 0;
+        $("slotsVal").textContent = `${runC} Run • ${qC} Queue`;
+        $("largeFlagVal").textContent = data.large_task_active ? "Large >200MB: Active" : "Large >200MB: Idle";
 
-      function showNotice(kind, message) {
-      function renderServerSnapshot() {
-        const runC = Number(serverSnapshot.running_count || 0);
-        const queC = Number(serverSnapshot.queued_count || 0);
-        const activeList = Array.isArray(serverSnapshot.active_jobs) ? serverSnapshot.active_jobs : [];
-        const queuedList = Array.isArray(serverSnapshot.queued_items) ? serverSnapshot.queued_items : [];
-
-        serverQueueMeta.textContent = `Reserved: ${serverSnapshot.reserved_space || '0 B'} • Large Active: ${
-          serverSnapshot.large_task_active ? 'Yes (>200 MB)' : 'No'
-        }`;
-
-        if (activeList.length === 0 && queuedList.length === 0 && runC === 0 && queC === 0) {
-          serverJobsChips.innerHTML = `<span class="text-slate-500 text-xs font-sans">Scheduler idle — 0 running, 0 queued on server.</span>`;
-          return;
-        }
-
-        const chips = [];
-        for (const aj of activeList) {
-          chips.push(
-            `<span class="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-200 max-w-full truncate">
-              <span class="h-1.5 w-1.5 rounded-full bg-sky-400 animate-pulse shrink-0"></span>
-              <span class="truncate">RUN [${escapeHtml(String(aj.job_id || '').slice(-6))}]: ${escapeHtml(String(aj.url || ''))}</span>
-            </span>`
-          );
-        }
-        for (let i = 0; i < queuedList.length; i++) {
-          const qi = queuedList[i];
-          const label = typeof qi === 'string' ? qi : (qi.label || qi.url || `Item #${i + 1}`);
-          chips.push(
-            `<span class="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-200 max-w-full truncate">
-              <span>QUEUE #${i + 1}: ${escapeHtml(String(label))}</span>
-            </span>`
-          );
-        }
-        if (chips.length === 0 && (runC > 0 || queC > 0)) {
-          chips.push(
-            `<span class="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 text-[11px] text-indigo-200">
-              Server reports ${runC} running • ${queC} queued
-            </span>`
-          );
-        }
-        serverJobsChips.innerHTML = chips.join('');
-      }
-
-      async function checkBackendHealth(quiet = false) {
-        const base = getBaseEndpoint();
-        const statusUrl = getStatusEndpoint();
-        headerBackendUrl.textContent = base;
-        pingIcon.classList.add('animate-spin');
-
-        try {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 5000);
-          const res = await fetch(statusUrl, { method: 'GET', signal: ctrl.signal });
-          clearTimeout(timer);
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const data = await res.json();
-
-          serverSnapshot = {
-            running_count: data.running_count ?? 0,
-            queued_count: data.queued_count ?? 0,
-            reserved_space: data.reserved_space || '0 B',
-            free_disk: data.free_disk || 'Ready',
-            large_task_active: Boolean(data.large_task_active),
-            active_jobs: Array.isArray(data.active_jobs) ? data.active_jobs : [],
-            queued_items: Array.isArray(data.queued_items) ? data.queued_items : [],
-          };
-
-          setConnBadge('live', 'Backend Connected');
-          if (data.free_disk) freeDiskVal.textContent = String(data.free_disk);
-          schedulerSlotsVal.textContent = `${serverSnapshot.running_count} Run • ${serverSnapshot.queued_count} Queue`;
-          lastPollIndicator.textContent = `Synced ${nowTimeStr()}`;
-          renderServerSnapshot();
-
-          // Mark matching local jobs as confirmed by server
-          const activeUrls = new Set(serverSnapshot.active_jobs.map((j) => String(j.url || '')));
-          for (const job of jobs.values()) {
-            if (activeUrls.has(job.url) && job.stage === 'Resolving / Queued') {
-              job.stage = 'Downloading';
-              job.statusLine = 'Confirmed running on server worker...';
-              renderActiveJobs();
+        if (Array.isArray(data.active_jobs) && data.active_jobs.length > 0) {
+          for (const aj of data.active_jobs) {
+            const exists = state.jobs.find((j) => j.url === aj.url && j.stage !== "Done");
+            if (!exists && aj.url) {
+              state.jobs.unshift({
+                url: aj.url,
+                mode: "auto",
+                stage: "Downloading",
+                pct: 45,
+                note: "Active on backend"
+              });
             }
           }
+          renderJobs();
+        }
 
-          if (!quiet) {
-            const missingStr = Array.isArray(data.missing_vars) && data.missing_vars.length
-              ? ` • Missing env vars: <code class="font-mono">${escapeHtml(data.missing_vars.join(', '))}</code>`
-              : '';
-            showNotice(
-              'ok',
-              `Connected to <code class="font-mono">${escapeHtml(statusUrl)}</code> — Free disk: <strong>${escapeHtml(String(data.free_disk || 'Ready'))}</strong>, Running: <strong>${serverSnapshot.running_count}</strong>, Queued: <strong>${serverSnapshot.queued_count}</strong>${missingStr}.`
-            );
-          }
-        } catch (err) {
-          const simEnabled = liveSimToggle.checked;
-          lastPollIndicator.textContent = `Poll error ${nowTimeStr()}`;
-          setConnBadge('sim', simEnabled ? 'CORS Blocked • Live Sim' : 'CORS / Unreachable');
-          if (!quiet) {
-            showNotice(
-              'warn',
-              `Request to <code class="font-mono">${escapeHtml(statusUrl)}</code> failed (${escapeHtml(err.message || 'Failed to fetch')}). ${
-                simEnabled
-                  ? 'Submissions will still POST to /api/web/submit and run live stage progress in the UI.'
-                  : 'Enable "Live stage progress" to preview stages in the browser.'
-              }`
-            );
-          }
-        } finally {
-          pingIcon.classList.remove('animate-spin');
+        if (showFeedback) {
+          showBanner(`Connected to ${base} — ${runC} running, ${qC} queued.`, "ok");
+        }
+      } catch (err) {
+        $("connModeVal").textContent = "Offline / Local";
+        $("connSubVal").textContent = err.message || "Fetch failed";
+        $("backendBadge").textContent = "API: STANDBY";
+        if (showFeedback) {
+          showBanner(`Status check fallback (${err.message}). Local tracking remains active.`, "err");
         }
       }
+    }
 
-      function extractUrlsFromText(text) {
-        const matches = String(text || '').match(/https?:\/\/[^\s<>\"')\]]+/gi) || [];
-        const unique = [];
-        const seen = new Set();
-        for (const raw of matches) {
-          const cleaned = raw.replace(/[.,!?;:)'">\]\s]+$/, '');
-          if (cleaned && !seen.has(cleaned)) {
-            seen.add(cleaned);
-            unique.push(cleaned);
-          }
-        }
-        return unique;
+    async function submitLinks() {
+      const rawText = ($("urlInput").value || "").trim();
+      const urls = rawText.split(/[\s
+]+/).map((s) => s.trim()).filter((u) => /^https?:\/\//i.test(u));
+      if (!urls.length) {
+        showBanner("Please enter at least one valid http(s) URL.", "err");
+        return;
       }
 
-      function addHistoryEntry(entry) {
-        historyItems.unshift({
-          id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          timestamp: nowTimeStr(),
-          ...entry,
-        });
-        if (historyItems.length > 25) historyItems = historyItems.slice(0, 25);
-        renderHistory();
-      }
+      const base = getBaseUrl();
+      const chatRaw = ($("chatIdInput").value || "").trim();
+      const chatId = chatRaw && /^-?\d+$/.test(chatRaw) ? Number(chatRaw) : null;
 
-      function stageBadgeHtml(stage) {
-        switch (stage) {
-          case 'Resolving / Queued':
-            return `<span class="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300"><span class="h-1.5 w-1.5 rounded-full bg-amber-400 animate-ping"></span>Resolving / Queued</span>`;
-          case 'Downloading':
-            return `<span class="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-300"><span class="h-1.5 w-1.5 rounded-full bg-sky-400 animate-pulse"></span>Downloading</span>`;
-          case 'Uploading':
-            return `<span class="inline-flex items-center gap-1.5 rounded-full border border-purple-500/30 bg-purple-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-purple-300"><span class="h-1.5 w-1.5 rounded-full bg-purple-400 animate-pulse"></span>Uploading</span>`;
-          case 'Done':
-            return `<span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">✓ Done</span>`;
-          case 'Cancelled':
-            return `<span class="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-rose-300">✕ Cancelled</span>`;
-          default:
-            return `<span class="inline-flex items-center gap-1.5 rounded-full border border-slate-600 bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-slate-300">${escapeHtml(stage)}</span>`;
-        }
-      }
+      $("btnSubmit").disabled = true;
+      $("btnSubmit").textContent = "Dispatching...";
 
-      function renderActiveJobs() {
-        const all = Array.from(jobs.values());
-        const inFlightCount = all.filter((j) => j.stage === 'Resolving / Queued' || j.stage === 'Downloading' || j.stage === 'Uploading').length;
-        activeJobsCounter.textContent = String(inFlightCount);
-
-        const runC = all.filter((j) => j.stage === 'Downloading' || j.stage === 'Uploading').length;
-        const queC = all.filter((j) => j.stage === 'Resolving / Queued').length;
-        if (all.length > 0) {
-          schedulerSlotsVal.textContent = `${runC} Run • ${queC} Queue`;
-        }
-
-        if (all.length === 0) {
-          activeJobsContainer.innerHTML = `
-            <div class="md:col-span-2 glass-card rounded-2xl p-8 text-center space-y-1.5">
-              <div class="text-sm font-medium text-slate-300">No active jobs right now</div>
-              <p class="text-xs text-slate-500">Submit a YouTube, Bunkr, direct file, or ZIP link above to see live progress cards here.</p>
-            </div>
-          `;
-          return;
-        }
-
-        activeJobsContainer.innerHTML = all
-          .map((job) => {
-            const pct = Math.max(0, Math.min(100, job.progress || 0));
-            const elapsed = formatElapsed(Date.now() - job.startedAt);
-            const isTerminal = job.stage === 'Done' || job.stage === 'Cancelled';
-            const uploadMethod = job.totalBytes > 50 * 1024 * 1024 ? 'User Session (>50 MB)' : 'Bot API';
-            const barColor =
-              job.stage === 'Done'
-                ? 'bg-emerald-500'
-                : job.stage === 'Cancelled'
-                ? 'bg-rose-500'
-                : job.stage === 'Uploading'
-                ? 'bg-purple-500'
-                : 'bg-sky-500';
-
-            return `
-              <div data-job-id="${escapeHtml(job.id)}" class="glass-card rounded-2xl p-4 sm:p-5 space-y-3.5 border ${
-                job.stage === 'Done' ? 'border-emerald-500/30' : job.stage === 'Cancelled' ? 'border-rose-500/25' : 'border-slate-700/70'
-              }">
-                <div class="flex items-start justify-between gap-3">
-                  <div class="min-w-0 space-y-1">
-                    <div class="flex flex-wrap items-center gap-2">
-                      ${stageBadgeHtml(job.stage)}
-                      <span class="rounded-md border px-2 py-0.5 text-[10px] font-mono ${job.accent}">${escapeHtml(job.sourceType)}</span>
-                      <span class="text-[11px] font-mono text-slate-500">#${escapeHtml(job.id.slice(-6))}</span>
-                    </div>
-                    <h3 class="text-sm font-semibold text-white truncate" title="${escapeHtml(job.title)}">${escapeHtml(job.title)}</h3>
-                    <p class="text-[11px] font-mono text-slate-400 truncate" title="${escapeHtml(job.url)}">${escapeHtml(job.url)}</p>
-                  </div>
-                  ${
-                    !isTerminal
-                      ? `<button type="button" data-cancel-id="${escapeHtml(job.id)}" class="shrink-0 rounded-xl border border-rose-500/35 bg-rose-500/15 hover:bg-rose-500/25 px-3 py-1.5 text-xs font-semibold text-rose-200 transition cursor-pointer">Cancel</button>`
-                      : `<span class="shrink-0 text-[11px] font-mono text-slate-500">${escapeHtml(elapsed)}</span>`
-                  }
-                </div>
-
-                <!-- Progress Bar -->
-                <div class="space-y-1.5">
-                  <div class="flex items-center justify-between text-xs font-mono">
-                    <span class="text-slate-300">${escapeHtml(job.statusLine)}</span>
-                    <span class="font-semibold text-white">${pct.toFixed(1)}%</span>
-                  </div>
-                  <div class="relative h-2.5 w-full overflow-hidden rounded-full bg-surface-950 border border-slate-800">
-                    <div class="progress-bar-fill h-full ${barColor} rounded-full" style="width: ${pct.toFixed(1)}%"></div>
-                    ${
-                      !isTerminal
-                        ? `<div class="absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/20 to-transparent animate-shimmer"></div>`
-                        : ''
-                    }
-                  </div>
-                </div>
-
-                <!-- Metrics Footer -->
-                <div class="grid grid-cols-3 gap-2 pt-1 text-[11px] font-mono">
-                  <div class="rounded-lg bg-surface-950/80 border border-slate-800/80 px-2.5 py-1.5">
-                    <div class="text-slate-500 text-[10px]">Transferred</div>
-                    <div class="text-slate-200 truncate">${formatBytes(job.transferredBytes)} / ${formatBytes(job.totalBytes)}</div>
-                  </div>
-                  <div class="rounded-lg bg-surface-950/80 border border-slate-800/80 px-2.5 py-1.5">
-                    <div class="text-slate-500 text-[10px]">Speed / Channel</div>
-                    <div class="text-cyan-300 truncate">${job.stage === 'Uploading' ? uploadMethod : `${(job.speedMbps || 0).toFixed(1)} MB/s`}</div>
-                  </div>
-                  <div class="rounded-lg bg-surface-950/80 border border-slate-800/80 px-2.5 py-1.5">
-                    <div class="text-slate-500 text-[10px]">Elapsed</div>
-                    <div class="text-slate-200">${escapeHtml(elapsed)}</div>
-                  </div>
-                </div>
-              </div>
-            `;
+      try {
+        const res = await fetch(`${base}/api/web/submit`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url: urls.join("
+"),
+            mode: state.mode,
+            chat_id: chatId
           })
-          .join('');
-      }
+        });
+        const data = await res.json();
+        if (!res.ok || data.ok === false) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
 
-      function renderHistory() {
-      async function sendWebSubmit(url, mode, chatIdVal) {
-        const submitUrl = getSubmitEndpoint();
-        const body = {
-          url,
-          mode: mode === 'unzip' ? 'unzip' : 'auto',
-          chat_id: chatIdVal ? Number(chatIdVal) : null,
-        };
-        try {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 7000);
-          const res = await fetch(submitUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-            signal: ctrl.signal,
+        const dispatched = Array.isArray(data.submitted) && data.submitted.length ? data.submitted : urls;
+        for (const u of dispatched) {
+          state.jobs.unshift({
+            url: u,
+            mode: state.mode,
+            stage: "Queued",
+            pct: 12,
+            note: `Sent to chat ${data.chat_id || "OWNER_ID"}`
           });
-          clearTimeout(timer);
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          let json = null;
-          try {
-            json = await res.json();
-          } catch {
-            json = { ok: true };
-          }
-          if (json && json.ok === false) {
-            throw new Error(json.error || 'Backend rejected submission');
-          }
-          setConnBadge('live', 'Backend Connected');
-          return { ok: true, data: json };
-        } catch (err) {
-          setConnBadge('sim', liveSimToggle.checked ? 'CORS Blocked • Live Sim' : 'CORS / Unreachable');
-          return { ok: false, error: err.message || 'Network/CORS error' };
+          addLog("Dispatched to Bot", `${u} [${state.mode}]`);
         }
-      }
-
-      async function sendWebhookPayload(payload) {
-        const url = getWebhookEndpoint();
-        try {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 5000);
-          const res = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-            signal: ctrl.signal,
+        renderJobs();
+        showBanner(`Submitted ${dispatched.length} link(s) to Telegram bot (${base}).`, "ok");
+        refreshStatus(false);
+      } catch (err) {
+        for (const u of urls) {
+          state.jobs.unshift({
+            url: u,
+            mode: state.mode,
+            stage: "Queued",
+            pct: 10,
+            note: "Tracked locally (retry backend)"
           });
-          clearTimeout(timer);
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          let json = null;
-          try {
-            json = await res.json();
-          } catch {
-            json = { ok: true };
-          }
-          setConnBadge('live', 'Backend Connected');
-          return { ok: true, data: json };
-        } catch (err) {
-          setConnBadge('sim', liveSimToggle.checked ? 'CORS Blocked • Live Sim' : 'CORS / Unreachable');
-          return { ok: false, error: err.message || 'Network/CORS error' };
+          addLog("Queued Locally", `${u} — ${err.message}`);
         }
+        renderJobs();
+        showBanner(`Backend dispatch error: ${err.message}`, "err");
+      } finally {
+        $("btnSubmit").disabled = false;
+        $("btnSubmit").textContent = "▲ Send to Bot (/api/web/submit)";
       }
+    }
 
-      function startSimulatedPipeline(job) {
-        if (!liveSimToggle.checked) {
-          job.statusLine = 'Dispatched to webhook (awaiting backend execution)';
-          renderActiveJobs();
-          return;
-        }
+    function setMode(nextMode) {
+      state.mode = nextMode;
+      $("modeAuto").classList.toggle("active", nextMode === "auto");
+      $("modeUnzip").classList.toggle("active", nextMode === "unzip");
+    }
 
-        const tickMs = 260;
-        const interval = setInterval(() => {
-          const current = jobs.get(job.id);
-          if (!current || current.cancelled) {
-            clearInterval(interval);
-            return;
-          }
-
-          const elapsedSec = (Date.now() - current.startedAt) / 1000;
-
-          if (elapsedSec < 1.3) {
-            current.stage = 'Resolving / Queued';
-            current.progress = Math.min(10, elapsedSec * 7.5);
-            current.statusLine = current.sourceType === 'Bunkr' ? 'Resolving Bunkr page & signing URL...' : 'Probing headers & scheduler slot...';
-          } else if (elapsedSec < 5.2) {
-            current.stage = 'Downloading';
-            const dlFrac = (elapsedSec - 1.3) / 3.9;
-            current.progress = 10 + dlFrac * 55;
-            current.transferredBytes = Math.floor(current.totalBytes * Math.min(1, dlFrac * 0.85));
-            current.speedMbps = 4.2 + ((job.id.charCodeAt(job.id.length - 1) % 7) * 0.65);
-            current.statusLine = `Downloading ${current.sourceType} stream...`;
-          } else if (elapsedSec < 7.6) {
-            current.stage = 'Uploading';
-            const ulFrac = (elapsedSec - 5.2) / 2.4;
-            current.progress = 65 + ulFrac * 35;
-            current.transferredBytes = Math.floor(current.totalBytes * (0.85 + ulFrac * 0.15));
-            current.statusLine = current.totalBytes > 50 * 1024 * 1024
-              ? 'Uploading via User Session + thumbnail...'
-              : 'Uploading streamable file to Telegram...';
-          } else {
-            current.stage = 'Done';
-            current.progress = 100;
-            current.transferredBytes = current.totalBytes;
-            current.statusLine = 'Uploaded & cleaned up /tmp';
-            clearInterval(interval);
-
-            addHistoryEntry({
-              title: current.title,
-              url: current.url,
-              sourceType: current.sourceType,
-              sizeText: formatBytes(current.totalBytes),
-              durationText: formatElapsed(Date.now() - current.startedAt),
-              status: 'Done',
-              detail: `${current.statusLine} (${current.backendNote})`,
-            });
-          }
-
-          renderActiveJobs();
-        }, tickMs);
+    function syncPollTimer() {
+      if (state.pollTimer) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
       }
-
-      function enqueueUrlJob(url, mode, chatIdVal, backendOk, backendErr) {
-        const id = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        const info = classifyUrl(url);
-        const title = mode === 'unzip' ? `/unzip ${inferTitle(url, info.type)}` : inferTitle(url, info.type);
-        const job = {
-          id,
-          url,
-          title,
-          sourceType: mode === 'unzip' ? 'ZIP (/unzip)' : info.type,
-          accent: info.accent,
-          chatId: chatIdVal || null,
-          stage: 'Resolving / Queued',
-          progress: 3,
-          transferredBytes: 0,
-          totalBytes: info.totalBytes,
-          speedMbps: 0,
-          statusLine: 'Queued in space-aware scheduler...',
-          startedAt: Date.now(),
-          cancelled: false,
-          backendNote: backendOk ? 'Webhook 200 OK' : `Sim fallback (${backendErr})`,
-        };
-        jobs.set(id, job);
-        renderActiveJobs();
-        startSimulatedPipeline(job);
+      if ($("chkPoll").checked) {
+        state.pollTimer = setInterval(() => refreshStatus(false), 4000);
       }
+    }
 
-      // Event Listeners
-      activeJobsContainer.addEventListener('click', async (e) => {
-        const btn = e.target.closest('[data-cancel-id]');
-        if (!btn) return;
-        const jobId = btn.getAttribute('data-cancel-id');
-        const job = jobs.get(jobId);
-        if (!job) return;
-        job.cancelled = true;
-        job.stage = 'Cancelled';
-        job.statusLine = 'Cancelled by user';
-        renderActiveJobs();
+    $("modeAuto").addEventListener("click", () => setMode("auto"));
+    $("modeUnzip").addEventListener("click", () => setMode("unzip"));
+    $("btnSample").addEventListener("click", () => {
+      $("urlInput").value = "https://youtu.be/xvT1jH8B9AM
+https://bunkr.cr/f/EDN0M6KC3Qjbo";
+      showBanner("Loaded sample batch URLs.", "ok");
+    });
+    $("btnSubmit").addEventListener("click", submitLinks);
+    $("btnRefresh").addEventListener("click", () => refreshStatus(true));
+    $("btnTestConn").addEventListener("click", () => refreshStatus(true));
+    $("chkPoll").addEventListener("change", syncPollTimer);
+    $("baseUrlInput").addEventListener("change", () => refreshStatus(true));
+    $("btnClearLog").addEventListener("click", () => {
+      state.logs = [];
+      renderLogs();
+    });
 
-        // Also send a callback_query cancel payload matching index.py format
-        await sendWebhookPayload({
-          update_id: Date.now(),
-          callback_query: {
-            id: `cb-${Date.now()}`,
-            from: { id: Number(chatIdInput.value) || 100000 },
-            data: `cancel:${jobId}`,
-            message: { message_id: 1, chat: { id: Number(chatIdInput.value) || 100000 } },
-          },
-        });
-
-        addHistoryEntry({
-          title: job.title,
-          url: job.url,
-          sourceType: job.sourceType,
-          sizeText: formatBytes(job.transferredBytes),
-          durationText: formatElapsed(Date.now() - job.startedAt),
-          status: 'Cancelled',
-          detail: 'Job stopped via web Cancel control',
-        });
-      });
-
-      dispatchForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const mode = modeSelect.value;
-        const chatIdRaw = chatIdInput.value.trim();
-        if (chatIdRaw && !/^-?\d+$/.test(chatIdRaw)) {
-          showNotice('err', 'Chat ID override must be a valid integer (for example <code class="font-mono">-1001234567890</code> or <code class="font-mono">123456789</code>).');
-          return;
-        }
-
-        const rawText = urlsInput.value.trim();
-        const urls = extractUrlsFromText(rawText);
-        if (urls.length === 0) {
-          showNotice('err', 'Please enter at least one valid <code class="font-mono">http://</code> or <code class="font-mono">https://</code> URL.');
-          return;
-        }
-
-        const results = [];
-        for (const u of urls) {
-          const r = await sendWebSubmit(u, mode, chatIdRaw);
-          results.push({ url: u, ...r });
-        }
-
-        const okCount = results.filter((r) => r.ok).length;
-        const firstErr = results.find((r) => !r.ok)?.error || '';
-
-        if (okCount === urls.length) {
-          showNotice(
-            'ok',
-            `Submitted <strong>${okCount}</strong> link(s) via <code class="font-mono">${escapeHtml(getSubmitEndpoint())}</code> (mode: <code class="font-mono">${escapeHtml(mode)}</code>). Polling live status...`
-          );
-        } else if (okCount > 0) {
-          showNotice(
-            'warn',
-            `Submitted <strong>${okCount}/${urls.length}</strong> link(s) via <code class="font-mono">${escapeHtml(getSubmitEndpoint())}</code> (${escapeHtml(firstErr)}).`
-          );
-        } else {
-          showNotice(
-            'warn',
-            `Could not reach <code class="font-mono">${escapeHtml(getSubmitEndpoint())}</code> (${escapeHtml(firstErr)}). ${
-              liveSimToggle.checked ? 'Tracking progress in live UI mode.' : 'Check backend URL or CORS settings.'
-            }`
-          );
-        }
-
-        for (const resItem of results) {
-          enqueueUrlJob(resItem.url, mode, chatIdRaw, resItem.ok, resItem.error);
-        }
-
-        await checkBackendHealth(true);
-      });
-
-      async function triggerStatusCommand(chatId = 100000) {
-        await checkBackendHealth(false);
-        addHistoryEntry({
-          title: 'GET /api/web/status snapshot',
-          url: getStatusEndpoint(),
-          sourceType: 'Status Poll',
-          sizeText: freeDiskVal.textContent,
-          durationText: '0s',
-          status: 'Done',
-          detail: `${schedulerSlotsVal.textContent} • ${serverQueueMeta.textContent}`,
-        });
-      }
-
-      queryStatusBtn.addEventListener('click', () => {
-        const cid = Number(chatIdInput.value.trim()) || 100000;
-        triggerStatusCommand(cid);
-      });
-
-      pingBackendBtn.addEventListener('click', () => {
-        checkBackendHealth(false);
-      });
-
-      fillSampleBtn.addEventListener('click', () => {
-        urlsInput.value = [
-          'https://youtu.be/xvT1jH8B9AM',
-          'https://bunkr.cr/f/EDN0M6KC3Qjbo',
-          'https://example.com/archive_pack.zip',
-        ].join('\n');
-        setDispatchMode('auto');
-        showNotice('ok', 'Loaded sample batch (YouTube, Bunkr, and ZIP archive). Click <strong>Send to Bot (/api/web/submit)</strong> to dispatch.');
-      });
-
-        if (urls.length > 1) {
-          showNotice(
-            result.ok ? 'ok' : 'warn',
-            `Dispatched batch of <strong>${urls.length}</strong> link(s) to <code class="font-mono">${escapeHtml(getWebhookEndpoint())}</code>${
-              result.ok ? '.' : ` — ${escapeHtml(result.error)}; live simulation active.`
-            }`
-          );
-        } else {
-          showNotice(
-            result.ok ? 'ok' : 'warn',
-            `Dispatched link to <code class="font-mono">${escapeHtml(getWebhookEndpoint())}</code>${
-              result.ok ? '.' : ` — ${escapeHtml(result.error)}; live simulation active.`
-            }`
-          );
-        }
-
-        for (const u of urls) {
-          enqueueUrlJob(u, mode, chatIdRaw, result.ok, result.error);
-        }
-      });
-
-      async function triggerStatusCommand(chatId = 100000) {
-        const res = await sendWebhookPayload({
-          update_id: Date.now(),
-          message: {
-            message_id: Math.floor(Date.now() / 1000),
-            from: { id: chatId },
-            chat: { id: chatId, type: 'private' },
-            text: '/status',
-          },
-        });
-        await checkBackendHealth(true);
-        addHistoryEntry({
-          title: '/status & /queue snapshot',
-          url: getWebhookEndpoint(),
-          sourceType: 'Command',
-          sizeText: freeDiskVal.textContent,
-          durationText: '0s',
-          status: 'Done',
-          detail: `${schedulerSlotsVal.textContent} • ${res.ok ? 'Webhook acknowledged /status' : 'Synced via health endpoint'}`,
-        });
-        showNotice(
-          res.ok ? 'ok' : 'warn',
-          `/status synced — <strong>${escapeHtml(schedulerSlotsVal.textContent)}</strong>, Free space: <strong>${escapeHtml(freeDiskVal.textContent)}</strong>.`
-        );
-      }
-
-      queryStatusBtn.addEventListener('click', () => {
-        const cid = Number(chatIdInput.value.trim()) || 100000;
-        triggerStatusCommand(cid);
-      });
-
-      pingBackendBtn.addEventListener('click', () => {
-        checkBackendHealth(false);
-      });
-
-      fillSampleBtn.addEventListener('click', () => {
-        urlsInput.value = [
-          'https://youtu.be/xvT1jH8B9AM',
-          'https://bunkr.cr/f/EDN0M6KC3Qjbo',
-          'https://example.com/archive_pack.zip',
-        ].join('\n');
-        modeSelect.value = 'auto';
-        showNotice('ok', 'Loaded sample batch (YouTube, Bunkr, and ZIP archive). Click <strong>Dispatch to Bot</strong> to start.');
-      });
-
-      clearFinishedActiveBtn.addEventListener('click', () => {
-        for (const [id, job] of jobs.entries()) {
-          if (job.stage === 'Done' || job.stage === 'Cancelled') {
-            jobs.delete(id);
-          }
-        }
-        renderActiveJobs();
-      });
-
-      clearHistoryBtn.addEventListener('click', () => {
-        historyItems = [];
-        renderHistory();
-      });
-
-      // Keep elapsed timers ticking cleanly every second
-      setInterval(() => {
-        if (jobs.size > 0) {
-          renderActiveJobs();
-        }
-      }, 1000);
-
-      // Poll GET /api/web/status every 4 seconds when enabled
-      setInterval(() => {
-        if (autoPollToggle.checked) {
-          checkBackendHealth(true);
-        }
-      }, 4000);
-
-      // Initial render and backend ping
-      renderServerSnapshot();
-      renderActiveJobs();
-      renderHistory();
-      checkBackendHealth(true);
-    })();
+    state.simTimer = setInterval(tickStageSimulation, 1400);
+    syncPollTimer();
+    refreshStatus(false);
+    renderJobs();
+    renderLogs();
   </script>
 </body>
 </html>
