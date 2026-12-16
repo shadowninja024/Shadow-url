@@ -33,7 +33,7 @@ from bot_core import (
     missing_vars,
     send_status_msg,
 )
-from bot_core.config_and_ui import BOT_TOKEN, OWNER_ID
+from bot_core.config_and_ui import BOT_TOKEN, LIVE_PROGRESS, OWNER_ID
 
 RECENT_FINISHED_JOBS: dict[str, dict[str, object]] = {}
 
@@ -242,6 +242,7 @@ async def web_status():
         for jid, info in ACTIVE_JOBS.items()
     ]
     recent_list = list(RECENT_FINISHED_JOBS.values())[-10:]
+    live_list = list(LIVE_PROGRESS.values())[-15:]
     return {
         "ok": True,
         "missing_vars": missing_vars(),
@@ -251,6 +252,7 @@ async def web_status():
         "queued_count": snap["queued_count"],
         "large_task_active": snap.get("large_task_active", False),
         "active_jobs": active_list,
+        "live_progress": live_list,
         "recent_jobs": recent_list,
         "queued_items": snap.get("queued_items", []),
     }
