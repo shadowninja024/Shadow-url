@@ -226,6 +226,7 @@ async def web_progress():
 
 @app.get("/api/web/status")
 async def web_status():
+    now = __import__("time").time()
     snap = TASK_SCHEDULER.queue_snapshot() if TASK_SCHEDULER is not None else {
         "running_count": len(ACTIVE_JOBS),
         "queued_count": 0,
