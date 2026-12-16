@@ -7,7 +7,7 @@ import os
 import re
 from pathlib import Path
 from urllib.parse import urlparse
-from fastapi import FastAPI, Request
+from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
@@ -240,7 +240,7 @@ def _resolve_default_group_id() -> int | None:
 
 
 @app.post("/api/web/submit")
-async def web_submit(payload: WebSubmitPayload):
+async def web_submit(payload: WebSubmitPayload, background_tasks: BackgroundTasks):
     target_chat = _resolve_target_chat_id(payload.chat_id) or _resolve_default_group_id()
     if not target_chat:
         return {
@@ -255,7 +255,7 @@ async def web_submit(payload: WebSubmitPayload):
     mode = (payload.mode or "auto").strip().lower()
     dispatched: list[str] = []
     for u in urls:
-        asyncio.create_task(_dispatch_single_url(target_chat, u, mode=mode))
+        background_tasks.add_task(_dispatch_single_url, target_chat, u, mode)
         dispatched.append(u)
 
     return {
