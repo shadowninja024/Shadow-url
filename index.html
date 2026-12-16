@@ -1018,8 +1018,7 @@
       async function submitLinks() {
         const urlArea = byId("urlInput");
         const rawText = ((urlArea && urlArea.value) || "").trim();
-        const urls = rawText.split(/[\s
-]+/).map((s) => s.trim()).filter((u) => /^https?:\/\//i.test(u));
+        const urls = rawText.split(/[\s\n]+/).map((s) => s.trim()).filter((u) => /^https?:\/\//i.test(u));
         if (!urls.length) {
           showBanner("Please enter at least one valid http(s) URL.", "err");
           return;
