@@ -804,6 +804,7 @@
     (function initDashboard() {
       const state = {
         mode: "auto",
+        backendOnline: false,
         jobs: [],
         logs: [],
         pollTimer: null,
@@ -904,24 +905,27 @@
         let changed = false;
         for (const job of state.jobs) {
           if (job.stage === "Done") continue;
-          changed = true;
           if (job.pct < 25) {
             job.stage = "Queued";
-            job.pct += 8;
+            job.pct += 5;
             job.note = "Queued in bot";
-          } else if (job.pct < 72) {
+            changed = true;
+          } else if (job.pct < 68) {
             job.stage = "Downloading";
-            job.pct += 9;
+            job.pct += 6;
             job.note = "Downloading stream";
-          } else if (job.pct < 100) {
+            changed = true;
+          } else if (job.pct < 88) {
             job.stage = "Uploading";
-            job.pct = Math.min(100, job.pct + 10);
+            job.pct += 4;
             job.note = "Uploading to Telegram";
-            if (job.pct >= 100) {
-              job.stage = "Done";
-              job.note = "Dispatched & complete";
-              addLog("Job Stage Complete", `${job.url} (${job.mode})`);
-            }
+            changed = true;
+          } else if (!state.backendOnline && job.pct < 100) {
+            job.pct = 100;
+            job.stage = "Done";
+            job.note = "Local preview complete";
+            addLog("Job Stage Complete", `${job.url} (${job.mode})`);
+            changed = true;
           }
         }
         if (changed) renderJobs();
@@ -994,32 +998,65 @@
           if (byId("slotsVal")) byId("slotsVal").textContent = `${runC} Run • ${qC} Queue`;
           if (byId("largeFlagVal")) byId("largeFlagVal").textContent = data.large_task_active ? "Large >200MB: Active" : "Large >200MB: Idle";
 
+          state.backendOnline = true;
           if (Array.isArray(data.active_jobs) && data.active_jobs.length > 0) {
             for (const aj of data.active_jobs) {
               const labelUrl = aj.url || `Telegram Job #${aj.job_id || "active"}`;
-              const exists = state.jobs.find((j) => j.url === labelUrl && j.stage !== "Done");
-              if (!exists) {
+              const existing = state.jobs.find((j) => j.url === labelUrl);
+              if (existing) {
+                existing.stage = aj.cancelled ? "Done" : "Downloading";
+                existing.pct = aj.cancelled ? 100 : Math.max(existing.pct || 35, 45);
+                existing.note = aj.cancelled ? "Cancelled" : "Active on backend";
+              } else {
                 state.jobs.unshift({
                   url: labelUrl,
                   mode: "auto",
                   stage: "Downloading",
-                  pct: 50,
+                  pct: 45,
                   note: "Active on Telegram/backend"
                 });
               }
             }
+            if (runC === 0 && qC === 0) {
+              for (const j of state.jobs) {
+                if (j.stage !== "Done") {
+                  j.stage = "Done";
+                  j.pct = 100;
+                  j.note = "Completed on backend";
+                }
+              }
+            }
             renderJobs();
-          } else if ((runC > 0 || qC > 0) && state.jobs.filter((j) => j.stage !== "Done").length === 0) {
-            state.jobs.unshift({
-              url: `Active Telegram Pipeline (${runC} run • ${qC} queue)`,
-              mode: "auto",
-              stage: runC > 0 ? "Downloading" : "Queued",
-              pct: runC > 0 ? 40 : 15,
-              note: "Live on backend"
-            });
+          } else if (runC > 0 || qC > 0) {
+            const pipeUrl = `Active Telegram Pipeline (${runC} run • ${qC} queue)`;
+            const existing = state.jobs.find((j) => j.url.startsWith("Active Telegram Pipeline"));
+            if (existing) {
+              existing.url = pipeUrl;
+              existing.stage = runC > 0 ? "Downloading" : "Queued";
+              existing.pct = runC > 0 ? Math.min(85, (existing.pct || 35) + 5) : 15;
+              existing.note = "Live on backend";
+            } else {
+              state.jobs.unshift({
+                url: pipeUrl,
+                mode: "auto",
+                stage: runC > 0 ? "Downloading" : "Queued",
+                pct: runC > 0 ? 40 : 15,
+                note: "Live on backend"
+              });
+            }
             renderJobs();
+          } else {
+            let anyCompleted = false;
+            for (const j of state.jobs) {
+              if (j.stage !== "Done") {
+                j.stage = "Done";
+                j.pct = 100;
+                j.note = "Completed";
+                anyCompleted = true;
+              }
+            }
+            if (anyCompleted) renderJobs();
           }
-
           if (showFeedback) {
             showBanner(`Connected to ${base} — ${runC} running, ${qC} queued.`, "ok");
           }
@@ -1071,6 +1108,8 @@
 
           const dispatched = Array.isArray(data.submitted) && data.submitted.length ? data.submitted : urls;
           for (const u of dispatched) {
+            const idx = state.jobs.findIndex((j) => j.url === u);
+            if (idx !== -1) state.jobs.splice(idx, 1);
             state.jobs.unshift({
               url: u,
               mode: state.mode,
