@@ -1,13 +1,9 @@
-"""
-Single-file update for group routing & progress on /api/web/submit.
-Save/replace api/index.py with this file (or apply its _resolve_default_group_id / _resolve_target_chat_id logic).
-"""
 import asyncio
 import os
 import re
 from pathlib import Path
 from urllib.parse import urlparse
-from fastapi import BackgroundTasks, FastAPI, Request
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
@@ -33,9 +29,7 @@ from bot_core import (
     missing_vars,
     send_status_msg,
 )
-from bot_core.config_and_ui import BOT_TOKEN, LIVE_PROGRESS, OWNER_ID
-
-RECENT_FINISHED_JOBS: dict[str, dict[str, object]] = {}
+from bot_core.config_and_ui import BOT_TOKEN, OWNER_ID
 
 app = FastAPI()
 
@@ -109,41 +103,21 @@ async def _estimate_link_bytes(url: str) -> int:
 
 
 async def _run_scheduled(chat_id: int, url: str, label: str, estimated_bytes: int, runner) -> None:
-    RECENT_FINISHED_JOBS[url] = {
-        "url": url,
-        "chat_id": chat_id,
-        "stage": "Downloading",
-        "pct": 50,
-        "note": "Running on backend",
-    }
-    try:
-        if TASK_SCHEDULER is None:
-            await runner()
-        else:
-            task = await TASK_SCHEDULER.submit(
-                chat_id=chat_id,
-                url=url,
-                estimated_bytes=estimated_bytes,
-                label=label,
-                runner=runner,
-            )
-            if task is not None:
-                await task
-        RECENT_FINISHED_JOBS[url] = {
-            "url": url,
-            "chat_id": chat_id,
-            "stage": "Done",
-            "pct": 100,
-            "note": "File uploaded via website",
-        }
-    except Exception as exc:
-        RECENT_FINISHED_JOBS[url] = {
-            "url": url,
-            "chat_id": chat_id,
-            "stage": "Done",
-            "pct": 100,
-            "note": f"Finished with error: {str(exc)[:80]}",
-        }
+    if TASK_SCHEDULER is None:
+        await runner()
+        return
+    task = await TASK_SCHEDULER.submit(
+        chat_id=chat_id,
+        url=url,
+        estimated_bytes=estimated_bytes,
+        label=label,
+        runner=runner,
+    )
+    if task is not None:
+        try:
+            await task
+        except Exception:
+            pass
 
 
 async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FORMAT) -> None:
@@ -193,9 +167,6 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
 def _resolve_target_chat_id(explicit_chat_id: int | None) -> int | None:
     if explicit_chat_id:
         return int(explicit_chat_id)
-    grp = _resolve_default_group_id()
-    if grp:
-        return grp
     if OWNER_ID:
         return int(OWNER_ID)
     env_owner = os.getenv("OWNER_ID", "").strip()
@@ -224,50 +195,27 @@ def _status_payload() -> dict:
 
 @app.get("/api/web/progress")
 async def web_progress():
-    from bot_core.config_and_ui import LIVE_PROGRESS
+    store = await fetch_remote_live_progress()
+    now = __import__("time").time()
     items = []
-    for jid, lp in list(LIVE_PROGRESS.items())[-15:]:
+    for jid, lp in list(store.items())[-15:]:
         if not isinstance(lp, dict):
+            continue
+        if (now - float(lp.get("updated_at") or now)) > 900:
             continue
         pct = float(lp.get("pct") or 0.0)
         done = bool(lp.get("done")) or pct >= 100.0
-        stage_raw = str(lp.get("stage") or "")
-        if done:
-            stage = "Done"
-            note = "File uploaded via website"
-        elif "upload" in stage_raw.lower():
-            stage = "Uploading"
-            spd = float(lp.get("speed_bps") or 0.0)
-            done_b = int(lp.get("done_bytes") or 0)
-            tot_b = int(lp.get("total_bytes") or 0)
-            parts = [stage_raw.strip() or "Uploading"]
-            if tot_b > 0:
-                parts.append(f"{done_b / (1024*1024):.1f}/{tot_b / (1024*1024):.1f} MB")
-            if spd > 0:
-                parts.append(f"{spd / (1024*1024):.1f} MB/s")
-            note = " • ".join(parts)
-        elif "queue" in stage_raw.lower():
-            stage = "Queued"
-            note = stage_raw.strip() or "Queued"
-        else:
-            stage = "Downloading"
-            spd = float(lp.get("speed_bps") or 0.0)
-            done_b = int(lp.get("done_bytes") or 0)
-            tot_b = int(lp.get("total_bytes") or 0)
-            parts = [stage_raw.strip() or "Downloading"]
-            if tot_b > 0:
-                parts.append(f"{done_b / (1024*1024):.1f}/{tot_b / (1024*1024):.1f} MB")
-            if spd > 0:
-                parts.append(f"{spd / (1024*1024):.1f} MB/s")
-            note = " • ".join(parts)
+        tg_text = str(lp.get("telegram_text") or lp.get("text") or "").strip()
+        stage_raw = str(lp.get("stage") or "").strip()
+        stage = "Done" if done else ("Uploading" if "upload" in stage_raw.lower() else ("Queued" if "queue" in stage_raw.lower() else "Downloading"))
         items.append({
             "job_id": jid,
             "url": lp.get("url") or "",
             "stage": stage,
             "pct": 100.0 if done else round(pct, 1),
-            "note": note,
+            "note": tg_text or stage_raw or "Working",
+            "telegram_text": tg_text,
             "done": done,
-            "raw_text": lp.get("text") or "",
         })
     return {"ok": True, "progress": items}
 
@@ -291,8 +239,6 @@ async def web_status():
         }
         for jid, info in ACTIVE_JOBS.items()
     ]
-    recent_list = list(RECENT_FINISHED_JOBS.values())[-10:]
-    live_list = list(LIVE_PROGRESS.values())[-15:]
     return {
         "ok": True,
         "missing_vars": missing_vars(),
@@ -302,26 +248,17 @@ async def web_status():
         "queued_count": snap["queued_count"],
         "large_task_active": snap.get("large_task_active", False),
         "active_jobs": active_list,
-        "live_progress": live_list,
-        "recent_jobs": recent_list,
         "queued_items": snap.get("queued_items", []),
     }
 
 
-def _resolve_default_group_id() -> int | None:
-    raw = (os.getenv("UPLOAD_GROUP_ID") or os.getenv("GROUP_CHAT_ID") or os.getenv("TARGET_GROUP_ID") or "").strip()
-    if raw.lstrip("-").isdigit() and int(raw) != 0:
-        return int(raw)
-    return None
-
-
 @app.post("/api/web/submit")
-async def web_submit(payload: WebSubmitPayload, background_tasks: BackgroundTasks):
-    target_chat = _resolve_target_chat_id(payload.chat_id) or _resolve_default_group_id()
+async def web_submit(payload: WebSubmitPayload):
+    target_chat = _resolve_target_chat_id(payload.chat_id)
     if not target_chat:
         return {
             "ok": False,
-            "error": "OWNER_ID or UPLOAD_GROUP_ID is not configured on the server; pass chat_id or set OWNER_ID.",
+            "error": "OWNER_ID is not configured on the server; pass chat_id or set OWNER_ID.",
         }
 
     urls = _extract_urls(payload.url)
@@ -331,7 +268,7 @@ async def web_submit(payload: WebSubmitPayload, background_tasks: BackgroundTask
     mode = (payload.mode or "auto").strip().lower()
     dispatched: list[str] = []
     for u in urls:
-        background_tasks.add_task(_dispatch_single_url, target_chat, u, mode)
+        asyncio.create_task(_dispatch_single_url(target_chat, u, mode=mode))
         dispatched.append(u)
 
     return {
@@ -479,4 +416,3 @@ async def catch_all(full_path: str, request: Request):
     if request.method == "POST":
         return await _process_webhook(request)
     return JSONResponse({"working": True, "path": full_path, "missing_vars": missing_vars()})
-
