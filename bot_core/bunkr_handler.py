@@ -454,6 +454,11 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                             break
 
                     if used_range_parts:
+                        await tracker.edit(
+                            f"✅ Uploaded {part_num} part(s) [{idx}/{total_items}]",
+                            reply_markup={"inline_keyboard": []},
+                            force=True,
+                        )
                         sent_count += 1
                         continue
 
@@ -493,6 +498,11 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                     tmp_dir=tmp_dir,
                     source_url=media_url,
                     meta={"title": os.path.splitext(raw_name)[0], "webpage_url": url},
+                )
+                await tracker.edit(
+                    tracker.render(f"✅ Uploaded [{idx}/{total_items}]", 100.0, 0.0, fsize, fsize),
+                    reply_markup={"inline_keyboard": []},
+                    force=True,
                 )
                 sent_count += 1
                 sent_count += 1

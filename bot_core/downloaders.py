@@ -514,6 +514,11 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
             force=True,
         )
         await send_document_smart(chat_id, file_path, tracker, tmp_dir=tmp_dir, source_url=url, meta=yt_meta)
+        await tracker.edit(
+            tracker.render("✅ Uploaded", 100.0, 0.0, size, size),
+            reply_markup={"inline_keyboard": []},
+            force=True,
+        )
     except JobCancelled:
         await tracker.edit("⛔ Cancelled.", reply_markup={"inline_keyboard": []}, force=True)
     except Exception as e:
