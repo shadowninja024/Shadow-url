@@ -469,6 +469,27 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                         continue
 
                 if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
+                    start_dl = time.monotonic()
+                    downloaded = 0
+                    client = await get_http_client()
+                    async with client.stream("GET", media_url, headers=dl_headers, follow_redirects=True, timeout=180.0) as res:
+                        res.raise_for_status()
+                        total_bytes = int(res.headers.get("content-length") or "0")
+                        with open(out_path, "wb") as f_out:
+                            async for chunk in res.aiter_bytes(chunk_size=1024 * 1024):
+                                if tracker.is_cancelled():
+                                    raise JobCancelled()
+                                if chunk:
+                                    f_out.write(chunk)
+                                    downloaded += len(chunk)
+                                    speed = downloaded / max(time.monotonic() - start_dl, 0.05)
+                                    pct = (downloaded / total_bytes * 100.0) if total_bytes > 0 else 0.0
+                                    await tracker.edit(
+                                        tracker.render("⬇️ Downloading Bunkr...", pct, speed, downloaded, total_bytes),
+                                        reply_markup=cancel_keyboard(job_id),
+                                    )
+
+                if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
                     raise RuntimeError(f"Downloaded file for {raw_name} is empty.")
                 fsize = os.path.getsize(out_path)
                 stage = "⬆️ Uploading (User Session)..." if fsize > BOT_API_LIMIT_BYTES else "⬆️ Uploading..."
