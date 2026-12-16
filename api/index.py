@@ -233,15 +233,41 @@ async def web_status():
         "large_task_active": False,
         "queued_items": [],
     }
-    active_list = [
-        {
+    try:
+        store = await fetch_remote_live_progress()
+    except Exception:
+        store = {}
+
+    active_list = []
+    for jid, info in ACTIVE_JOBS.items():
+        lp = store.get(jid) or {}
+        tg_text = str(lp.get("telegram_text") or lp.get("text") or "").strip()
+        active_list.append({
             "job_id": jid,
             "chat_id": info.get("chat_id"),
             "url": info.get("url"),
             "cancelled": bool(info.get("cancelled")),
-        }
-        for jid, info in ACTIVE_JOBS.items()
-    ]
+            "pct": lp.get("pct", 0),
+            "stage": lp.get("stage", "Working"),
+            "telegram_text": tg_text,
+            "done": bool(lp.get("done")),
+        })
+
+    recent_progress = []
+    for jid, lp in list(store.items())[-12:]:
+        if not isinstance(lp, dict):
+            continue
+        tg_text = str(lp.get("telegram_text") or lp.get("text") or "").strip()
+        recent_progress.append({
+            "job_id": jid,
+            "url": lp.get("url") or "",
+            "stage": lp.get("stage") or "Working",
+            "pct": lp.get("pct", 0),
+            "telegram_text": tg_text,
+            "done": bool(lp.get("done")),
+            "updated_at": lp.get("updated_at", 0),
+        })
+
     return {
         "ok": True,
         "missing_vars": missing_vars(),
@@ -252,6 +278,7 @@ async def web_status():
         "large_task_active": snap.get("large_task_active", False),
         "active_jobs": active_list,
         "queued_items": snap.get("queued_items", []),
+        "recent_progress": recent_progress,
     }
 
 
