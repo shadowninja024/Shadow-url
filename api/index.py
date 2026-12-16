@@ -1,9 +1,11 @@
 import asyncio
 import os
 import re
+from pathlib import Path
 from urllib.parse import urlparse
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from bot_core import (
@@ -40,6 +42,7 @@ app.add_middleware(
 )
 
 URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"\')\]]+", re.IGNORECASE)
+ROOT_HTML_PATH = Path(__file__).resolve().parent.parent / "index.html"
 
 
 class WebSubmitPayload(BaseModel):
@@ -170,6 +173,24 @@ def _resolve_target_chat_id(explicit_chat_id: int | None) -> int | None:
     if env_owner.lstrip("-").isdigit():
         return int(env_owner)
     return None
+
+
+def _status_payload() -> dict:
+    snap = TASK_SCHEDULER.queue_snapshot() if TASK_SCHEDULER is not None else {
+        "running_count": len(ACTIVE_JOBS),
+        "queued_count": 0,
+        "reserved_bytes": 0,
+        "free_disk_bytes": 0,
+        "large_task_active": False,
+        "queued_items": [],
+    }
+    return {
+        "working": True,
+        "missing_vars": missing_vars(),
+        "free_disk": fmt_bytes(int(snap["free_disk_bytes"])),
+        "running_tasks": snap["running_count"],
+        "queued_tasks": snap["queued_count"],
+    }
 
 
 @app.get("/api/web/status")
@@ -346,16 +367,15 @@ async def _process_webhook_inner(data: dict):
 
 
 @app.get("/")
-@app.get("/api/index")
 def root():
-    snap = TASK_SCHEDULER.queue_snapshot()
-    return {
-        "working": True,
-        "missing_vars": missing_vars(),
-        "free_disk": fmt_bytes(int(snap["free_disk_bytes"])),
-        "running_tasks": snap["running_count"],
-        "queued_tasks": snap["queued_count"],
-    }
+    if ROOT_HTML_PATH.is_file():
+        return FileResponse(ROOT_HTML_PATH, media_type="text/html")
+    return JSONResponse(_status_payload())
+
+
+@app.get("/api/index")
+def api_index_get():
+    return JSONResponse(_status_payload())
 
 
 @app.post("/")
@@ -368,4 +388,4 @@ async def webhook(request: Request):
 async def catch_all(full_path: str, request: Request):
     if request.method == "POST":
         return await _process_webhook(request)
-    return {"working": True, "path": full_path, "missing_vars": missing_vars()}
+    return JSONResponse({"working": True, "path": full_path, "missing_vars": missing_vars()})
