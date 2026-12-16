@@ -949,14 +949,27 @@
         }
       }
 
+      async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          return await fetch(url, { ...options, signal: controller.signal });
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
       async function refreshStatus(showFeedback = false) {
         const base = getBaseUrl();
         const connVal = byId("connModeVal");
         const badge = byId("backendBadge");
         if (connVal) connVal.textContent = "Checking...";
         if (badge) badge.textContent = "API: CHECKING";
+        if (showFeedback) {
+          showBanner(`Checking status at ${base}/api/web/status...`, "ok");
+        }
         try {
-          const res = await fetch(`${base}/api/web/status`, { method: "GET" });
+          const res = await fetchWithTimeout(`${base}/api/web/status`, { method: "GET" }, 5000);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = await res.json();
 
@@ -1022,8 +1035,9 @@
           subBtn.textContent = "Dispatching...";
         }
 
+        showBanner(`Dispatching ${urls.length} link(s) to ${base}/api/web/submit...`, "ok");
         try {
-          const res = await fetch(`${base}/api/web/submit`, {
+          const res = await fetchWithTimeout(`${base}/api/web/submit`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -1031,7 +1045,7 @@
               mode: state.mode,
               chat_id: chatId
             })
-          });
+          }, 8000);
           const data = await res.json();
           if (!res.ok || data.ok === false) {
             throw new Error(data.error || `HTTP ${res.status}`);
