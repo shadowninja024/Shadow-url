@@ -35,6 +35,8 @@ from bot_core import (
 )
 from bot_core.config_and_ui import BOT_TOKEN, OWNER_ID
 
+RECENT_FINISHED_JOBS: dict[str, dict[str, object]] = {}
+
 app = FastAPI()
 
 app.add_middleware(
@@ -107,21 +109,41 @@ async def _estimate_link_bytes(url: str) -> int:
 
 
 async def _run_scheduled(chat_id: int, url: str, label: str, estimated_bytes: int, runner) -> None:
-    if TASK_SCHEDULER is None:
-        await runner()
-        return
-    task = await TASK_SCHEDULER.submit(
-        chat_id=chat_id,
-        url=url,
-        estimated_bytes=estimated_bytes,
-        label=label,
-        runner=runner,
-    )
-    if task is not None:
-        try:
-            await task
-        except Exception:
-            pass
+    RECENT_FINISHED_JOBS[url] = {
+        "url": url,
+        "chat_id": chat_id,
+        "stage": "Downloading",
+        "pct": 50,
+        "note": "Running on backend",
+    }
+    try:
+        if TASK_SCHEDULER is None:
+            await runner()
+        else:
+            task = await TASK_SCHEDULER.submit(
+                chat_id=chat_id,
+                url=url,
+                estimated_bytes=estimated_bytes,
+                label=label,
+                runner=runner,
+            )
+            if task is not None:
+                await task
+        RECENT_FINISHED_JOBS[url] = {
+            "url": url,
+            "chat_id": chat_id,
+            "stage": "Done",
+            "pct": 100,
+            "note": "File uploaded via website",
+        }
+    except Exception as exc:
+        RECENT_FINISHED_JOBS[url] = {
+            "url": url,
+            "chat_id": chat_id,
+            "stage": "Done",
+            "pct": 100,
+            "note": f"Finished with error: {str(exc)[:80]}",
+        }
 
 
 async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FORMAT) -> None:
@@ -219,6 +241,7 @@ async def web_status():
         }
         for jid, info in ACTIVE_JOBS.items()
     ]
+    recent_list = list(RECENT_FINISHED_JOBS.values())[-10:]
     return {
         "ok": True,
         "missing_vars": missing_vars(),
@@ -228,6 +251,7 @@ async def web_status():
         "queued_count": snap["queued_count"],
         "large_task_active": snap.get("large_task_active", False),
         "active_jobs": active_list,
+        "recent_jobs": recent_list,
         "queued_items": snap.get("queued_items", []),
     }
 
