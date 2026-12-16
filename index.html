@@ -999,28 +999,34 @@
           if (byId("largeFlagVal")) byId("largeFlagVal").textContent = data.large_task_active ? "Large >200MB: Active" : "Large >200MB: Idle";
 
           state.backendOnline = true;
+          const liveUrls = new Set();
           if (Array.isArray(data.live_progress) && data.live_progress.length > 0) {
             for (const lp of data.live_progress) {
               if (!lp || !lp.url) continue;
+              liveUrls.add(lp.url);
               const lpPct = Number(lp.pct ?? 0);
               const isDone = Boolean(lp.done) || lpPct >= 100;
+              const rawStage = String(lp.stage || "");
               const stageLabel = isDone
                 ? "Done"
-                : String(lp.stage || "").toLowerCase().includes("upload")
+                : /upload/i.test(rawStage)
                 ? "Uploading"
-                : String(lp.stage || "").toLowerCase().includes("queue")
+                : /queue/i.test(rawStage)
                 ? "Queued"
                 : "Downloading";
+              const doneMb = lp.done_bytes ? (Number(lp.done_bytes) / (1024 * 1024)).toFixed(1) : "";
+              const totMb = lp.total_bytes ? (Number(lp.total_bytes) / (1024 * 1024)).toFixed(1) : "";
+              const sizeStr = doneMb && totMb ? `${doneMb}/${totMb} MB` : (doneMb ? `${doneMb} MB` : "");
               const speedStr = lp.speed_bps && Number(lp.speed_bps) > 0
                 ? `${(Number(lp.speed_bps) / (1024 * 1024)).toFixed(1)} MB/s`
                 : "";
-              const noteText = isDone
-                ? "File uploaded via website"
-                : `${lp.stage || "Working"}${speedStr ? " • " + speedStr : ""}`;
+              const cleanStage = rawStage.replace(/^[^A-Za-z0-9]+/, "").trim() || stageLabel;
+              const detailParts = [cleanStage, sizeStr, speedStr].filter(Boolean);
+              const noteText = isDone ? "File uploaded via website" : detailParts.join(" • ");
               const existing = state.jobs.find((j) => j.url === lp.url);
               if (existing) {
                 existing.stage = stageLabel;
-                existing.pct = isDone ? 100 : Math.max(existing.pct || 0, lpPct);
+                existing.pct = isDone ? 100 : lpPct;
                 existing.note = noteText;
               } else {
                 state.jobs.unshift({
@@ -1037,18 +1043,21 @@
           if (Array.isArray(data.active_jobs) && data.active_jobs.length > 0) {
             for (const aj of data.active_jobs) {
               const labelUrl = aj.url || `Telegram Job #${aj.job_id || "active"}`;
+              if (liveUrls.has(labelUrl)) continue;
               const existing = state.jobs.find((j) => j.url === labelUrl);
               if (existing) {
-                existing.stage = aj.cancelled ? "Done" : "Downloading";
-                existing.pct = aj.cancelled ? 100 : Math.max(existing.pct || 35, 45);
-                existing.note = aj.cancelled ? "Cancelled" : "Active on backend";
+                if (aj.cancelled) {
+                  existing.stage = "Done";
+                  existing.pct = 100;
+                  existing.note = "Cancelled";
+                }
               } else {
                 state.jobs.unshift({
                   url: labelUrl,
                   mode: "auto",
                   stage: "Downloading",
-                  pct: 45,
-                  note: "Active on Telegram/backend"
+                  pct: 25,
+                  note: "Active on backend"
                 });
               }
             }
@@ -1057,7 +1066,7 @@
                 if (j.stage !== "Done") {
                   j.stage = "Done";
                   j.pct = 100;
-                  j.note = "Completed on backend";
+                  j.note = "File uploaded via website";
                 }
               }
             }
