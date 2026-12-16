@@ -42,6 +42,7 @@ from .config_and_ui import (
     write_cookies_file,
 )
 from .media_preview import AUDIO_EXTS, VIDEO_EXTS, _build_video_thumbnail, _friendly_title, has_ffmpeg
+from .space_scheduler import TASK_SCHEDULER
 from .telegram_uploader import send_document_smart
 
 LARGE_FILE_THRESHOLD_BYTES = 200 * 1024 * 1024
@@ -165,6 +166,7 @@ async def _run_chunked_large_download(
         ranges.append((cursor, end))
         cursor = end + 1
 
+    TASK_SCHEDULER.mark_large_by_url(webpage_url or url, total_bytes)
     total_parts = len(ranges)
     base_name = suggested_name or get_filename(url)
     _, ext = os.path.splitext(base_name)
@@ -408,31 +410,58 @@ def _run_ytdlp_once(
     except Exception:
         pass
 
-    dl_opts = dict(base_opts)
-    dl_opts.update({
-        "outtmpl": os.path.join(tmp_dir, "%(title).80s.%(ext)s"),
-        "format": chosen_fmt,
-        "progress_hooks": [hook],
-    })
-    with yt_dlp.YoutubeDL(dl_opts) as ydl:
-        dl_info = ydl.extract_info(url, download=True)
+    format_fallbacks = [chosen_fmt]
+    for fb in ("bv*+ba/b", "bestvideo*+bestaudio*/best", "best", "worst"):
+        if fb not in format_fallbacks:
+            format_fallbacks.append(fb)
+
+    dl_info = None
+    ydl = None
+    last_dl_err: Exception | None = None
+    for fmt_try in format_fallbacks:
         if tracker.is_cancelled():
             raise JobCancelled()
-        src_info = dl_info if isinstance(dl_info, dict) else inspected_info
-        if out_meta is not None and isinstance(src_info, dict):
-            out_meta["title"] = str(src_info.get("title") or "").strip()
-            out_meta["thumbnail"] = str(src_info.get("thumbnail") or "").strip()
-            out_meta["duration"] = int(float(src_info.get("duration") or 0))
-            out_meta["width"] = int(src_info.get("width") or 0)
-            out_meta["height"] = int(src_info.get("height") or 0)
-            out_meta["webpage_url"] = str(src_info.get("webpage_url") or url).strip()
-        prepared = ydl.prepare_filename(dl_info)
-        if os.path.exists(prepared):
-            return prepared
-        files = glob.glob(os.path.join(tmp_dir, "*"))
-        if not files:
-            raise RuntimeError("yt-dlp downloaded no file")
-        return max(files, key=os.path.getsize)
+        dl_opts = dict(base_opts)
+        dl_opts.update({
+            "outtmpl": os.path.join(tmp_dir, "%(title).80s.%(ext)s"),
+            "format": fmt_try,
+            "progress_hooks": [hook],
+        })
+        try:
+            with yt_dlp.YoutubeDL(dl_opts) as _ydl:
+                ydl = _ydl
+                dl_info = _ydl.extract_info(url, download=True)
+            last_dl_err = None
+            break
+        except JobCancelled:
+            raise
+        except Exception as exc:
+            last_dl_err = exc
+            if "Requested format is not available" in str(exc):
+                continue
+            raise
+
+    if last_dl_err is not None and dl_info is None:
+        raise last_dl_err
+
+    assert ydl is not None
+    if tracker.is_cancelled():
+        raise JobCancelled()
+    src_info = dl_info if isinstance(dl_info, dict) else inspected_info
+    if out_meta is not None and isinstance(src_info, dict):
+        out_meta["title"] = str(src_info.get("title") or "").strip()
+        out_meta["thumbnail"] = str(src_info.get("thumbnail") or "").strip()
+        out_meta["duration"] = int(float(src_info.get("duration") or 0))
+        out_meta["width"] = int(src_info.get("width") or 0)
+        out_meta["height"] = int(src_info.get("height") or 0)
+        out_meta["webpage_url"] = str(src_info.get("webpage_url") or url).strip()
+    prepared = ydl.prepare_filename(dl_info)
+    if os.path.exists(prepared):
+        return prepared
+    files = glob.glob(os.path.join(tmp_dir, "*"))
+    if not files:
+        raise RuntimeError("yt-dlp downloaded no file")
+    return max(files, key=os.path.getsize)
 
 
 def download_with_ytdlp(
