@@ -341,7 +341,7 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
             item_err: Exception | None = None
             try:
                 remote_bytes, supports_ranges = await _probe_remote_file(media_url, dl_headers)
-                if remote_bytes > LARGE_FILE_THRESHOLD_BYTES and supports_ranges:
+                if remote_bytes > LARGE_FILE_THRESHOLD_BYTES:
                     await _run_chunked_large_download(
                         chat_id=chat_id,
                         url=media_url,
