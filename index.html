@@ -896,34 +896,7 @@
         }).join("");
       }
 
-      function tickStageSimulation() {
-        const chk = byId("chkStageSim");
-        if (!chk || !chk.checked) return;
-        let changed = false;
-        for (const job of state.jobs) {
-          if (job.stage === "Done") continue;
-          changed = true;
-          if (job.pct < 25) {
-            job.stage = "Queued";
-            job.pct += 8;
-            job.note = "Queued in bot";
-          } else if (job.pct < 72) {
-            job.stage = "Downloading";
-            job.pct += 9;
-            job.note = "Downloading stream";
-          } else if (job.pct < 100) {
-            job.stage = "Uploading";
-            job.pct = Math.min(100, job.pct + 10);
-            job.note = "Uploading to Telegram";
-            if (job.pct >= 100) {
-              job.stage = "Done";
-              job.note = "Dispatched & complete";
-              addLog("Job Stage Complete", `${job.url} (${job.mode})`);
-            }
-          }
-        }
-        if (changed) renderJobs();
-      }
+      function tickStageSimulation() {}
 
       function applyModeUI(nextMode, announce) {
         state.mode = nextMode === "unzip" ? "unzip" : "auto";
@@ -986,21 +959,54 @@
           if (byId("slotsVal")) byId("slotsVal").textContent = `${runC} Run • ${qC} Queue`;
           if (byId("largeFlagVal")) byId("largeFlagVal").textContent = data.large_task_active ? "Large >200MB: Active" : "Large >200MB: Idle";
 
-          if (Array.isArray(data.active_jobs) && data.active_jobs.length > 0) {
-            for (const aj of data.active_jobs) {
-              const exists = state.jobs.find((j) => j.url === aj.url && j.stage !== "Done");
-              if (!exists && aj.url) {
-                state.jobs.unshift({
-                  url: aj.url,
+          const syncedJobs = [];
+          try {
+            const progRes = await fetchWithTimeout(`${base}/api/web/progress`, { method: "GET" }, 5000);
+            if (progRes.ok) {
+              const progData = await progRes.json();
+              const pList = Array.isArray(progData.progress) ? progData.progress : [];
+              for (const item of pList) {
+                if (!item || (!item.url && !item.telegram_text)) continue;
+                const isDone = Boolean(item.done) || Number(item.pct || 0) >= 100;
+                const stageName = isDone ? "Done" : (item.stage || "Downloading");
+                const tgText = String(item.telegram_text || item.note || "").trim();
+                const pctNum = isDone ? 100 : Math.max(0, Math.min(100, Number(item.pct || 0)));
+                syncedJobs.push({
+                  jobId: item.job_id || "",
+                  url: item.url || "",
                   mode: "auto",
-                  stage: "Downloading",
-                  pct: 45,
-                  note: "Active on backend"
+                  stage: stageName,
+                  pct: pctNum,
+                  note: tgText || stageName,
+                  telegramText: tgText || stageName
                 });
               }
             }
-            renderJobs();
+          } catch (_) {}
+
+          if (Array.isArray(data.active_jobs) && data.active_jobs.length > 0) {
+            for (const aj of data.active_jobs) {
+              if (!aj || !aj.url) continue;
+              const already = syncedJobs.some((s) => (aj.job_id && s.jobId === aj.job_id) || s.url === aj.url);
+              if (!already) {
+                const tgText = String(aj.telegram_text || "").trim();
+                syncedJobs.push({
+                  jobId: aj.job_id || "",
+                  url: aj.url,
+                  mode: "auto",
+                  stage: aj.done ? "Done" : (aj.stage || "Downloading"),
+                  pct: aj.done ? 100 : Number(aj.pct || 0),
+                  note: tgText || "Active on backend",
+                  telegramText: tgText || "Active on backend"
+                });
+              }
+            }
           }
+
+          if (syncedJobs.length > 0 || (Number(data.running_count || 0) === 0 && Number(data.queued_count || 0) === 0)) {
+            state.jobs = syncedJobs.slice(-10).reverse();
+          }
+          renderJobs();
 
           if (showFeedback) {
             showBanner(`Connected to ${base} — ${runC} running, ${qC} queued.`, "ok");
@@ -1058,7 +1064,8 @@
               mode: state.mode,
               stage: "Queued",
               pct: 12,
-              note: `Sent to chat ${data.chat_id || "OWNER_ID"}`
+              note: `Sent to chat ${data.chat_id || "OWNER_ID"} (waiting for Telegram progress)`
+              , telegramText: `Sent to chat ${data.chat_id || "OWNER_ID"} — waiting for Telegram bot progress...`
             });
             addLog("Dispatched to Bot", `${u} [${state.mode}]`);
           }
@@ -1142,7 +1149,7 @@
         });
       }
 
-      state.simTimer = setInterval(tickStageSimulation, 1400);
+      // Local simulation disabled; showing real backend/Telegram state only
       syncPollTimer();
       refreshStatus(false);
       renderJobs();
