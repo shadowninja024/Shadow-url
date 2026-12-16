@@ -1,3 +1,4 @@
+import re
 import asyncio
 import os
 from urllib.parse import urlparse
@@ -25,6 +26,31 @@ from bot_core import (
 from bot_core.config_and_ui import BOT_TOKEN, OWNER_ID, fmt_bytes
 
 app = FastAPI()
+
+
+URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
+
+
+def _extract_urls(text: str) -> list[str]:
+    if not text:
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for match in URL_EXTRACT_RE.findall(text):
+        u = match.rstrip(".,!?;:)'\">]")
+        if u and u not in seen:
+            seen.add(u)
+            cleaned.append(u)
+    return cleaned
+
+
+async def _dispatch_single_url(chat_id: int, target_url: str) -> None:
+    if _is_zip_url(target_url):
+        await handle_unzip_url(chat_id, target_url)
+    elif _is_bunkr_url(target_url):
+        await handle_bunkr_url(chat_id, target_url)
+    else:
+        await handle_url(chat_id, target_url, format_spec=ANY_AVAILABLE_FORMAT)
 
 
 async def _estimate_link_bytes(url: str) -> int:
@@ -210,13 +236,15 @@ async def _process_webhook_inner(data: dict):
         await handle_unzip_url(chat_id, target_url)
         return {"ok": True}
 
-    if text.startswith("http://") or text.startswith("https://"):
-        if _is_zip_url(text):
-            await handle_unzip_url(chat_id, text)
-        elif _is_bunkr_url(text):
-            await handle_bunkr_url(chat_id, text)
-        else:
-            await handle_url(chat_id, text, format_spec=ANY_AVAILABLE_FORMAT)
+    urls = _extract_urls(text)
+    if urls:
+        if len(urls) > 1:
+            await send_status_msg(
+                chat_id,
+                f"📋 Detected {len(urls)} link(s) in batch. Submitting to space-aware scheduler...",
+            )
+        for u in urls:
+            await _dispatch_single_url(chat_id, u)
         return {"ok": True}
 
     if chat_id > 0:
