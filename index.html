@@ -665,7 +665,7 @@
 
       <label class="field-label" for="baseUrlInput">Backend Base URL (uses /api/web/status &amp; /api/web/submit)</label>
       <div class="toggle-row">
-        <label class="toggle-opt"><input type="checkbox" id="chkPoll" checked /> Auto-poll (4s)</label>
+        <label class="toggle-opt"><input type="checkbox" id="chkPoll" checked /> Auto-poll (1.2s)</label>
         <label class="toggle-opt"><input type="checkbox" id="chkStageSim" checked /> Live stage progress</label>
       </div>
       <input type="text" id="baseUrlInput" value="https://shadow-url-eight.vercel.app" />
@@ -999,6 +999,41 @@
           if (byId("largeFlagVal")) byId("largeFlagVal").textContent = data.large_task_active ? "Large >200MB: Active" : "Large >200MB: Idle";
 
           state.backendOnline = true;
+          if (Array.isArray(data.live_progress) && data.live_progress.length > 0) {
+            for (const lp of data.live_progress) {
+              if (!lp || !lp.url) continue;
+              const lpPct = Number(lp.pct ?? 0);
+              const isDone = Boolean(lp.done) || lpPct >= 100;
+              const stageLabel = isDone
+                ? "Done"
+                : String(lp.stage || "").toLowerCase().includes("upload")
+                ? "Uploading"
+                : String(lp.stage || "").toLowerCase().includes("queue")
+                ? "Queued"
+                : "Downloading";
+              const speedStr = lp.speed_bps && Number(lp.speed_bps) > 0
+                ? `${(Number(lp.speed_bps) / (1024 * 1024)).toFixed(1)} MB/s`
+                : "";
+              const noteText = isDone
+                ? "File uploaded via website"
+                : `${lp.stage || "Working"}${speedStr ? " • " + speedStr : ""}`;
+              const existing = state.jobs.find((j) => j.url === lp.url);
+              if (existing) {
+                existing.stage = stageLabel;
+                existing.pct = isDone ? 100 : Math.max(existing.pct || 0, lpPct);
+                existing.note = noteText;
+              } else {
+                state.jobs.unshift({
+                  url: lp.url,
+                  mode: state.mode,
+                  stage: stageLabel,
+                  pct: isDone ? 100 : lpPct,
+                  note: noteText
+                });
+              }
+            }
+            renderJobs();
+          }
           if (Array.isArray(data.active_jobs) && data.active_jobs.length > 0) {
             for (const aj of data.active_jobs) {
               const labelUrl = aj.url || `Telegram Job #${aj.job_id || "active"}`;
@@ -1166,7 +1201,7 @@
         }
         const chk = byId("chkPoll");
         if (chk && chk.checked) {
-          state.pollTimer = setInterval(() => refreshStatus(false), 4000);
+          state.pollTimer = setInterval(() => refreshStatus(false), 1200);
         }
       }
 
