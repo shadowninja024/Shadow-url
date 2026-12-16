@@ -225,23 +225,39 @@ async def web_status():
     }
 
 
+_BACKGROUND_WEB_TASKS: set[asyncio.Task] = set()
+
+
+def _spawn_web_task(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _BACKGROUND_WEB_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_WEB_TASKS.discard)
+    return task
+
+
 @app.post("/api/web/submit")
 async def web_submit(payload: WebSubmitPayload):
     target_chat = _resolve_target_chat_id(payload.chat_id)
     if not target_chat:
-        return {
-            "ok": False,
-            "error": "OWNER_ID is not configured on the server; pass chat_id or set OWNER_ID.",
-        }
+        return JSONResponse(
+            status_code=400,
+            content={
+                "ok": False,
+                "error": "OWNER_ID is not configured on the server; pass chat_id or set OWNER_ID.",
+            },
+        )
 
     urls = _extract_urls(payload.url)
     if not urls:
-        return {"ok": False, "error": "No valid http(s) URL found in input."}
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "error": "No valid http(s) URL found in input."},
+        )
 
     mode = (payload.mode or "auto").strip().lower()
     dispatched: list[str] = []
     for u in urls:
-        asyncio.create_task(_dispatch_single_url(target_chat, u, mode=mode))
+        _spawn_web_task(_dispatch_single_url(target_chat, u, mode=mode))
         dispatched.append(u)
 
     return {
