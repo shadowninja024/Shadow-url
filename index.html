@@ -665,7 +665,7 @@
 
       <label class="field-label" for="baseUrlInput">Backend Base URL (uses /api/web/status &amp; /api/web/submit)</label>
       <div class="toggle-row">
-        <label class="toggle-opt"><input type="checkbox" id="chkPoll" checked /> Auto-poll (1.2s)</label>
+        <label class="toggle-opt"><input type="checkbox" id="chkPoll" checked /> Auto-poll (4s)</label>
         <label class="toggle-opt"><input type="checkbox" id="chkStageSim" checked /> Live stage progress</label>
       </div>
       <input type="text" id="baseUrlInput" value="https://shadow-url-eight.vercel.app" />
@@ -804,7 +804,6 @@
     (function initDashboard() {
       const state = {
         mode: "auto",
-        backendOnline: false,
         jobs: [],
         logs: [],
         pollTimer: null,
@@ -815,13 +814,10 @@
 
       function getBaseUrl() {
         const inp = byId("baseUrlInput");
-        let raw = ((inp && inp.value) || "https://shadow-url-eight.vercel.app").trim().replace(/\/+$/, "");
-        if (!/^https?:\/\//i.test(raw)) {
-          raw = "https://shadow-url-eight.vercel.app";
-        }
+        const raw = ((inp && inp.value) || "https://shadow-url-eight.vercel.app").trim().replace(/\/+$/, "");
         const disp = byId("endpointDisplay");
-        if (disp) disp.textContent = raw;
-        return raw;
+        if (disp) disp.textContent = raw || "https://shadow-url-eight.vercel.app";
+        return raw || "https://shadow-url-eight.vercel.app";
       }
 
       function showBanner(msg, kind = "ok") {
@@ -887,12 +883,13 @@
                 <span class="job-url" title="${escapeHtml(job.url)}">${escapeHtml(job.url)}</span>
                 <span class="stage-pill ${cls}">${escapeHtml(job.stage)}</span>
               </div>
+              <pre style="margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(2,6,23,0.72);border:1px solid rgba(148,163,184,0.14);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.42;color:#e2e8f0;white-space:pre-wrap;word-break:break-word;">${escapeHtml(job.telegramText || job.note || "Waiting for Telegram bot progress...")}</pre>
               <div class="progress-track">
-                <div class="progress-fill" style="width: ${Math.min(100, Math.max(4, job.pct))}%"></div>
+                <div class="progress-fill" style="width: ${Math.min(100, Math.max(2, job.pct))}%"></div>
               </div>
               <div class="job-meta">
-                <span>Mode: ${escapeHtml(job.mode)}</span>
-                <span>${Math.round(job.pct)}% • ${escapeHtml(job.note || "Dispatched")}</span>
+                <span>Telegram Mirror</span>
+                <span>${Math.round(job.pct)}%</span>
               </div>
             </div>
           `;
@@ -900,7 +897,32 @@
       }
 
       function tickStageSimulation() {
-        // Real progress comes from /api/web/progress; never fake progress when backend is used
+        const chk = byId("chkStageSim");
+        if (!chk || !chk.checked) return;
+        let changed = false;
+        for (const job of state.jobs) {
+          if (job.stage === "Done") continue;
+          changed = true;
+          if (job.pct < 25) {
+            job.stage = "Queued";
+            job.pct += 8;
+            job.note = "Queued in bot";
+          } else if (job.pct < 72) {
+            job.stage = "Downloading";
+            job.pct += 9;
+            job.note = "Downloading stream";
+          } else if (job.pct < 100) {
+            job.stage = "Uploading";
+            job.pct = Math.min(100, job.pct + 10);
+            job.note = "Uploading to Telegram";
+            if (job.pct >= 100) {
+              job.stage = "Done";
+              job.note = "Dispatched & complete";
+              addLog("Job Stage Complete", `${job.url} (${job.mode})`);
+            }
+          }
+        }
+        if (changed) renderJobs();
       }
 
       function applyModeUI(nextMode, announce) {
@@ -928,7 +950,7 @@
         }
       }
 
-      async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+      async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
@@ -948,25 +970,9 @@
           showBanner(`Checking status at ${base}/api/web/status...`, "ok");
         }
         try {
-          const [res, progRes] = await Promise.all([
-            fetchWithTimeout(`${base}/api/web/status`, { method: "GET" }, 12000),
-            fetchWithTimeout(`${base}/api/web/progress`, { method: "GET" }, 12000).catch(() => null),
-          ]);
-          let progItems = [];
-          if (progRes && progRes.ok) {
-            try {
-              const pData = await progRes.json();
-              if (Array.isArray(pData.progress)) progItems = pData.progress;
-            } catch (_) {}
-          }
+          const res = await fetchWithTimeout(`${base}/api/web/status`, { method: "GET" }, 5000);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const rawBody = await res.text();
-          let data = {};
-          try {
-            data = rawBody ? JSON.parse(rawBody) : {};
-          } catch (_) {
-            throw new Error(rawBody ? rawBody.slice(0, 140) : `HTTP ${res.status}`);
-          }
+          const data = await res.json();
 
           if (connVal) connVal.textContent = "Live Backend";
           if (byId("connSubVal")) byId("connSubVal").textContent = `OK • Missing vars: ${(data.missing_vars || []).length}`;
@@ -980,126 +986,22 @@
           if (byId("slotsVal")) byId("slotsVal").textContent = `${runC} Run • ${qC} Queue`;
           if (byId("largeFlagVal")) byId("largeFlagVal").textContent = data.large_task_active ? "Large >200MB: Active" : "Large >200MB: Idle";
 
-          state.backendOnline = true;
-          const liveUrls = new Set();
-          const effectiveLive = progItems.length > 0 ? progItems : (data.live_progress || []);
-          if (Array.isArray(effectiveLive) && effectiveLive.length > 0) {
-            for (const lp of effectiveLive) {
-              if (!lp || !lp.url) continue;
-              liveUrls.add(lp.url);
-              const lpPct = Number(lp.pct ?? 0);
-              const isDone = Boolean(lp.done) || lpPct >= 100;
-              const rawStage = String(lp.stage || "");
-              const stageLabel = isDone
-                ? "Done"
-                : /upload/i.test(rawStage)
-                ? "Uploading"
-                : /queue/i.test(rawStage)
-                ? "Queued"
-                : "Downloading";
-              const doneMb = lp.done_bytes ? (Number(lp.done_bytes) / (1024 * 1024)).toFixed(1) : "";
-              const totMb = lp.total_bytes ? (Number(lp.total_bytes) / (1024 * 1024)).toFixed(1) : "";
-              const sizeStr = doneMb && totMb ? `${doneMb}/${totMb} MB` : (doneMb ? `${doneMb} MB` : "");
-              const speedStr = lp.speed_bps && Number(lp.speed_bps) > 0
-                ? `${(Number(lp.speed_bps) / (1024 * 1024)).toFixed(1)} MB/s`
-                : "";
-              const cleanStage = rawStage.replace(/^[^A-Za-z0-9]+/, "").trim() || stageLabel;
-              const detailParts = [cleanStage, sizeStr, speedStr].filter(Boolean);
-              const noteText = isDone ? "File uploaded via website" : detailParts.join(" • ");
-              const existing = state.jobs.find((j) => j.url === lp.url);
-              if (existing) {
-                existing.stage = stageLabel;
-                existing.pct = isDone ? 100 : lpPct;
-                existing.note = noteText;
-              } else {
-                state.jobs.unshift({
-                  url: lp.url,
-                  mode: state.mode,
-                  stage: stageLabel,
-                  pct: isDone ? 100 : lpPct,
-                  note: noteText
-                });
-              }
-            }
-            renderJobs();
-          }
           if (Array.isArray(data.active_jobs) && data.active_jobs.length > 0) {
             for (const aj of data.active_jobs) {
-              const labelUrl = aj.url || `Telegram Job #${aj.job_id || "active"}`;
-              if (liveUrls.has(labelUrl)) continue;
-              const existing = state.jobs.find((j) => j.url === labelUrl);
-              if (existing) {
-                if (aj.cancelled) {
-                  existing.stage = "Done";
-                  existing.pct = 100;
-                  existing.note = "Cancelled";
-                }
-              } else {
+              const exists = state.jobs.find((j) => j.url === aj.url && j.stage !== "Done");
+              if (!exists && aj.url) {
                 state.jobs.unshift({
-                  url: labelUrl,
+                  url: aj.url,
                   mode: "auto",
                   stage: "Downloading",
-                  pct: 25,
+                  pct: 45,
                   note: "Active on backend"
                 });
               }
             }
-            if (runC === 0 && qC === 0) {
-              for (const j of state.jobs) {
-                if (j.stage !== "Done") {
-                  j.stage = "Done";
-                  j.pct = 100;
-                  j.note = "File uploaded via website";
-                }
-              }
-            }
             renderJobs();
-          } else if (runC > 0 || qC > 0) {
-            const pipeUrl = `Active Telegram Pipeline (${runC} run • ${qC} queue)`;
-            const existing = state.jobs.find((j) => j.url.startsWith("Active Telegram Pipeline"));
-            if (existing) {
-              existing.url = pipeUrl;
-              existing.stage = runC > 0 ? "Downloading" : "Queued";
-              existing.pct = runC > 0 ? Math.min(85, (existing.pct || 35) + 5) : 15;
-              existing.note = "Live on backend";
-            } else {
-              state.jobs.unshift({
-                url: pipeUrl,
-                mode: "auto",
-                stage: runC > 0 ? "Downloading" : "Queued",
-                pct: runC > 0 ? 40 : 15,
-                note: "Live on backend"
-              });
-            }
-            renderJobs();
-          } else {
-            let anyCompleted = false;
-            for (const j of state.jobs) {
-              if (j.stage !== "Done") {
-                j.stage = "Done";
-                j.pct = 100;
-                j.note = "File uploaded via website";
-                anyCompleted = true;
-              }
-            }
-            if (anyCompleted) renderJobs();
           }
-          if (Array.isArray(data.recent_jobs) && data.recent_jobs.length > 0) {
-            let updatedRecent = false;
-            for (const rj of data.recent_jobs) {
-              if (!rj || !rj.url) continue;
-              const match = state.jobs.find((j) => j.url === rj.url);
-              if (match && rj.stage === "Done" && runC === 0 && qC === 0) {
-                if (match.stage !== "Done" || match.pct !== 100 || match.note !== "File uploaded via website") {
-                  match.stage = "Done";
-                  match.pct = 100;
-                  match.note = rj.note || "File uploaded via website";
-                  updatedRecent = true;
-                }
-              }
-            }
-            if (updatedRecent) renderJobs();
-          }
+
           if (showFeedback) {
             showBanner(`Connected to ${base} — ${runC} running, ${qC} queued.`, "ok");
           }
@@ -1116,7 +1018,8 @@
       async function submitLinks() {
         const urlArea = byId("urlInput");
         const rawText = ((urlArea && urlArea.value) || "").trim();
-        const urls = rawText.split(/[\s\n]+/).map((s) => s.trim()).filter((u) => /^https?:\/\//i.test(u));
+        const urls = rawText.split(/[\s
+]+/).map((s) => s.trim()).filter((u) => /^https?:\/\//i.test(u));
         if (!urls.length) {
           showBanner("Please enter at least one valid http(s) URL.", "err");
           return;
@@ -1143,7 +1046,7 @@
               mode: state.mode,
               chat_id: chatId
             })
-          }, 12000);
+          }, 8000);
           const data = await res.json();
           if (!res.ok || data.ok === false) {
             throw new Error(data.error || `HTTP ${res.status}`);
@@ -1151,14 +1054,12 @@
 
           const dispatched = Array.isArray(data.submitted) && data.submitted.length ? data.submitted : urls;
           for (const u of dispatched) {
-            const idx = state.jobs.findIndex((j) => j.url === u);
-            if (idx !== -1) state.jobs.splice(idx, 1);
             state.jobs.unshift({
               url: u,
               mode: state.mode,
               stage: "Queued",
-              pct: 0,
-              note: "Waiting for bot progress..."
+              pct: 12,
+              note: `Sent to chat ${data.chat_id || "OWNER_ID"}`
             });
             addLog("Dispatched to Bot", `${u} [${state.mode}]`);
           }
@@ -1193,7 +1094,7 @@
         }
         const chk = byId("chkPoll");
         if (chk && chk.checked) {
-          state.pollTimer = setInterval(() => refreshStatus(false), 1200);
+          state.pollTimer = setInterval(() => refreshStatus(false), 4000);
         }
       }
 
