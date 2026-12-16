@@ -38,7 +38,6 @@ PLAYER_CLIENT_ATTEMPTS = [
 ]
 
 ACTIVE_JOBS: dict[str, dict[str, object]] = {}
-LIVE_PROGRESS: dict[str, dict[str, object]] = {}
 SEEN_UPDATES: dict[int, float] = {}
 _SHARED_HTTP: httpx.AsyncClient | None = None
 
@@ -141,13 +140,60 @@ def _save_disk_progress(store: dict[str, dict[str, object]]) -> None:
         pass
 
 
-def get_all_live_progress() -> list[dict[str, object]]:
+def _kv_config() -> tuple[str, str]:
+    url = (os.environ.get("KV_REST_API_URL") or os.environ.get("UPSTASH_REDIS_REST_URL") or "").strip().rstrip("/")
+    token = (os.environ.get("KV_REST_API_TOKEN") or os.environ.get("UPSTASH_REDIS_REST_TOKEN") or "").strip()
+    return url, token
+
+
+async def _push_kv_progress(payload_map: dict[str, dict[str, object]]) -> None:
+    import json
+    url, token = _kv_config()
+    if not url or not token:
+        return
+    try:
+        client = await get_http_client()
+        await client.post(
+            f"{url}/set/shadow_live_progress",
+            headers={"Authorization": f"Bearer {token}"},
+            content=json.dumps(payload_map),
+            timeout=5.0,
+        )
+    except Exception:
+        pass
+
+
+async def fetch_remote_live_progress() -> dict[str, dict[str, object]]:
+    import json
     merged = _load_disk_progress()
     merged.update(LIVE_PROGRESS)
-    now = time.time()
-    items = [v for v in merged.values() if isinstance(v, dict) and (now - float(v.get("updated_at") or now)) < 600]
-    items.sort(key=lambda x: float(x.get("updated_at") or 0))
-    return items[-15:]
+    url, token = _kv_config()
+    if url and token:
+        try:
+            client = await get_http_client()
+            res = await client.get(
+                f"{url}/get/shadow_live_progress",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=5.0,
+            )
+            if res.status_code == 200:
+                body = res.json()
+                raw_val = body.get("result")
+                if isinstance(raw_val, str) and raw_val:
+                    parsed = json.loads(raw_val)
+                    if isinstance(parsed, dict):
+                        for k, v in parsed.items():
+                            if isinstance(v, dict):
+                                cur = merged.get(k)
+                                if not cur or float(v.get("updated_at") or 0) >= float(cur.get("updated_at") or 0):
+                                    merged[k] = v
+                elif isinstance(raw_val, dict):
+                    for k, v in raw_val.items():
+                        if isinstance(v, dict):
+                            merged[k] = v
+        except Exception:
+            pass
+    return merged
 
 
 class ProgressTracker:
@@ -163,23 +209,40 @@ class ProgressTracker:
         job = ACTIVE_JOBS.get(self.job_id)
         return bool(job and job.get("cancelled"))
 
-    def _record_live(self, text: str, stage: str | None = None, pct: float | None = None, speed_bps: float = 0.0, done_bytes: int = 0, total_bytes: int = 0) -> None:
+    def _record_live(
+        self,
+        text: str,
+        stage: str | None = None,
+        pct: float | None = None,
+        speed_bps: float = 0.0,
+        done_bytes: int = 0,
+        total_bytes: int = 0,
+    ) -> None:
+        import re
         job = ACTIVE_JOBS.get(self.job_id) or {}
         prev = LIVE_PROGRESS.get(self.job_id) or _load_disk_progress().get(self.job_id) or {}
         url = str(job.get("url") or prev.get("url") or "")
         lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
         inferred_stage = stage or (lines[0] if lines else str(prev.get("stage") or "Working"))
-        is_done = any(k in inferred_stage for k in ("✅", "Done", "Uploaded", "Cancelled", "❌"))
-        inferred_pct = 100.0 if is_done else (pct if pct is not None else float(prev.get("pct") or 35.0))
-        entry = {
+        m_pct = re.search(r"(\d+(?:\.\d+)?)\s*%", text or "")
+        parsed_pct = float(m_pct.group(1)) if m_pct else None
+        is_done = any(k in inferred_stage for k in ("✅", "Done", "Uploaded", "Cancelled", "❌")) or (
+            parsed_pct is not None and parsed_pct >= 100.0
+        )
+        final_pct = 100.0 if is_done else (
+            pct if pct is not None else (parsed_pct if parsed_pct is not None else float(prev.get("pct") or 0.0))
+        )
+        entry: dict[str, object] = {
             "job_id": self.job_id,
             "url": url,
             "chat_id": self.chat_id,
+            "message_id": self.message_id,
             "stage": inferred_stage,
-            "pct": round(max(0.0, min(100.0, inferred_pct)), 1),
-            "speed_bps": float(speed_bps or 0.0),
-            "done_bytes": int(done_bytes or 0),
-            "total_bytes": int(total_bytes or 0),
+            "pct": round(max(0.0, min(100.0, final_pct)), 1),
+            "speed_bps": float(speed_bps or prev.get("speed_bps") or 0.0),
+            "done_bytes": int(done_bytes or prev.get("done_bytes") or 0),
+            "total_bytes": int(total_bytes or prev.get("total_bytes") or 0),
+            "telegram_text": text,
             "text": text,
             "done": is_done,
             "updated_at": time.time(),
@@ -188,6 +251,11 @@ class ProgressTracker:
         disk = _load_disk_progress()
         disk[self.job_id] = entry
         _save_disk_progress(disk)
+        try:
+            if self.loop and not self.loop.is_closed():
+                asyncio.run_coroutine_threadsafe(_push_kv_progress({self.job_id: entry}), self.loop)
+        except Exception:
+            pass
 
     def render(self, stage: str, pct: float, speed_bps: float, done_bytes: int, total_bytes: int) -> str:
         bar = make_bar(pct)
