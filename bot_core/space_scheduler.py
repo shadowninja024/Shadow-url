@@ -176,7 +176,7 @@ class SpaceAwareTaskScheduler:
             await item.runner()
         except Exception as exc:
             try:
-                await send_status_msg(item.chat_id, f"❌ Queued task error ({item.label}): {exc}")
+                await send_status_msg(item.chat_id, f"❌ Queued task error ({item.label}): {type(exc).__name__}: {exc}")
             except Exception:
                 pass
         finally:
