@@ -814,10 +814,13 @@
 
       function getBaseUrl() {
         const inp = byId("baseUrlInput");
-        const raw = ((inp && inp.value) || "https://shadow-url-eight.vercel.app").trim().replace(/\/+$/, "");
+        let raw = ((inp && inp.value) || "https://shadow-url-eight.vercel.app").trim().replace(/\/+$/, "");
+        if (!/^https?:\/\//i.test(raw)) {
+          raw = "https://shadow-url-eight.vercel.app";
+        }
         const disp = byId("endpointDisplay");
-        if (disp) disp.textContent = raw || "https://shadow-url-eight.vercel.app";
-        return raw || "https://shadow-url-eight.vercel.app";
+        if (disp) disp.textContent = raw;
+        return raw;
       }
 
       function showBanner(msg, kind = "ok") {
@@ -949,7 +952,7 @@
         }
       }
 
-      async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
+      async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
@@ -969,9 +972,15 @@
           showBanner(`Checking status at ${base}/api/web/status...`, "ok");
         }
         try {
-          const res = await fetchWithTimeout(`${base}/api/web/status`, { method: "GET" }, 5000);
+          const res = await fetchWithTimeout(`${base}/api/web/status`, { method: "GET" }, 12000);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const data = await res.json();
+          const rawBody = await res.text();
+          let data = {};
+          try {
+            data = rawBody ? JSON.parse(rawBody) : {};
+          } catch (_) {
+            throw new Error(rawBody ? rawBody.slice(0, 140) : `HTTP ${res.status}`);
+          }
 
           if (connVal) connVal.textContent = "Live Backend";
           if (byId("connSubVal")) byId("connSubVal").textContent = `OK • Missing vars: ${(data.missing_vars || []).length}`;
@@ -1045,7 +1054,7 @@
               mode: state.mode,
               chat_id: chatId
             })
-          }, 8000);
+          }, 12000);
           const data = await res.json();
           if (!res.ok || data.ok === false) {
             throw new Error(data.error || `HTTP ${res.status}`);
