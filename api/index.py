@@ -29,7 +29,7 @@ from bot_core import (
     missing_vars,
     send_status_msg,
 )
-from bot_core.config_and_ui import BOT_TOKEN, OWNER_ID
+from bot_core.config_and_ui import BOT_TOKEN, OWNER_ID, fetch_remote_live_progress
 
 app = FastAPI()
 
@@ -195,7 +195,10 @@ def _status_payload() -> dict:
 
 @app.get("/api/web/progress")
 async def web_progress():
-    store = await fetch_remote_live_progress()
+    try:
+        store = await fetch_remote_live_progress()
+    except Exception:
+        store = {}
     now = __import__("time").time()
     items = []
     for jid, lp in list(store.items())[-15:]:
