@@ -45,7 +45,7 @@ from .media_preview import AUDIO_EXTS, VIDEO_EXTS, _build_video_thumbnail, _frie
 from .telegram_uploader import send_document_smart
 
 LARGE_FILE_THRESHOLD_BYTES = 300 * 1024 * 1024
-LARGE_CHUNK_BYTES = 128 * 1024 * 1024
+LARGE_CHUNK_BYTES = 200 * 1024 * 1024
 
 
 def _cleanup_stale_temp_dirs(keep_prefix: str = "") -> None:

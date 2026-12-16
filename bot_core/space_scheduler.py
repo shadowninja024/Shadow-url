@@ -9,7 +9,7 @@ from typing import Awaitable, Callable
 
 from .config_and_ui import ACTIVE_JOBS, fmt_bytes, send_status_msg
 
-LARGE_TASK_THRESHOLD_BYTES = 350 * 1024 * 1024   # >= 350 MB runs exclusively one at a time
+LARGE_TASK_THRESHOLD_BYTES = 300 * 1024 * 1024   # >= 350 MB runs exclusively one at a time
 SMALL_TASK_ASSUMED_BYTES = 25 * 1024 * 1024     # Assumed footprint when remote size is unknown
 SAFETY_HEADROOM_BYTES = 128 * 1024 * 1024       # Keep at least 128 MB free margin on disk
 MAX_SMALL_PARALLEL_TASKS = 4                    # Cap small parallel tasks when disk space allows
@@ -69,7 +69,7 @@ class SpaceAwareTaskScheduler:
         req_bytes = max(task.estimated_bytes, SMALL_TASK_ASSUMED_BYTES)
 
         if self.is_large_task_active():
-            return False, "Large download active; waiting for it to finish."
+            return False, "Large download (>300 MB) active; queued until it finishes."
 
         if is_large and self._running:
             return False, "Waiting for active tasks to finish before starting large download."
