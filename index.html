@@ -1051,11 +1051,27 @@
               if (j.stage !== "Done") {
                 j.stage = "Done";
                 j.pct = 100;
-                j.note = "Completed";
+                j.note = "File uploaded via website";
                 anyCompleted = true;
               }
             }
             if (anyCompleted) renderJobs();
+          }
+          if (Array.isArray(data.recent_jobs) && data.recent_jobs.length > 0) {
+            let updatedRecent = false;
+            for (const rj of data.recent_jobs) {
+              if (!rj || !rj.url) continue;
+              const match = state.jobs.find((j) => j.url === rj.url);
+              if (match && rj.stage === "Done" && runC === 0 && qC === 0) {
+                if (match.stage !== "Done" || match.pct !== 100 || match.note !== "File uploaded via website") {
+                  match.stage = "Done";
+                  match.pct = 100;
+                  match.note = rj.note || "File uploaded via website";
+                  updatedRecent = true;
+                }
+              }
+            }
+            if (updatedRecent) renderJobs();
           }
           if (showFeedback) {
             showBanner(`Connected to ${base} — ${runC} running, ${qC} queued.`, "ok");
@@ -1115,7 +1131,7 @@
               mode: state.mode,
               stage: "Queued",
               pct: 12,
-              note: `Sent to chat ${data.chat_id || "OWNER_ID"}`
+              note: "File uploaded via website"
             });
             addLog("Dispatched to Bot", `${u} [${state.mode}]`);
           }
