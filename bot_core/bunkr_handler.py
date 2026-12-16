@@ -371,8 +371,8 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                     sent_count += 1
                     continue
 
-                # If total size wasn't disclosed on HEAD/probe, try streaming 200 MB byte-range parts
-                # one at a time so /tmp never fills up with a huge file.
+                # If total size wasn't disclosed on HEAD/probe, stream 200 MB byte-range parts
+                # one at a time, generate preview thumbnail, upload, and delete immediately.
                 if remote_bytes <= 0:
                     chunk_sz = 200 * 1024 * 1024
                     clean_stem = os.path.splitext(raw_name)[0]
@@ -384,6 +384,7 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                     while True:
                         if tracker.is_cancelled():
                             raise JobCancelled()
+                        _cleanup_stale_temp_dirs(keep_prefix=os.path.basename(tmp_dir))
                         part_num += 1
                         part_path = os.path.join(tmp_dir, f"{clean_stem}.part{part_num:02d}{ext}")
                         r_hdrs = {**dl_headers, "Range": f"bytes={offset}-{offset + chunk_sz - 1}"}
@@ -433,6 +434,11 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                         os.makedirs(part_thumb_dir, exist_ok=True)
                         part_title = f"{clean_stem} (Part {part_num})"
                         try:
+                            try:
+                                from .media_preview import _build_video_thumbnail
+                                await asyncio.to_thread(_build_video_thumbnail, part_path, part_thumb_dir, part_title, fmt_bytes(written))
+                            except Exception:
+                                pass
                             await send_document_smart(
                                 chat_id,
                                 part_path,
@@ -461,26 +467,6 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                         )
                         sent_count += 1
                         continue
-
-                start_dl = time.monotonic()
-                downloaded = 0
-                client = await get_http_client()
-                async with client.stream("GET", media_url, headers=dl_headers, follow_redirects=True, timeout=180.0) as res:
-                    res.raise_for_status()
-                    total_bytes = int(res.headers.get("content-length") or "0")
-                    with open(out_path, "wb") as f_out:
-                        async for chunk in res.aiter_bytes(chunk_size=1024 * 1024):
-                            if tracker.is_cancelled():
-                                raise JobCancelled()
-                            if chunk:
-                                f_out.write(chunk)
-                                downloaded += len(chunk)
-                                speed = downloaded / max(time.monotonic() - start_dl, 0.05)
-                                pct = (downloaded / total_bytes * 100.0) if total_bytes > 0 else 0.0
-                                await tracker.edit(
-                                    tracker.render("⬇️ Downloading Bunkr...", pct, speed, downloaded, total_bytes),
-                                    reply_markup=cancel_keyboard(job_id),
-                                )
 
                 if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
                     raise RuntimeError(f"Downloaded file for {raw_name} is empty.")
