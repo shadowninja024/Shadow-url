@@ -996,17 +996,27 @@
 
           if (Array.isArray(data.active_jobs) && data.active_jobs.length > 0) {
             for (const aj of data.active_jobs) {
-              const exists = state.jobs.find((j) => j.url === aj.url && j.stage !== "Done");
-              if (!exists && aj.url) {
+              const labelUrl = aj.url || `Telegram Job #${aj.job_id || "active"}`;
+              const exists = state.jobs.find((j) => j.url === labelUrl && j.stage !== "Done");
+              if (!exists) {
                 state.jobs.unshift({
-                  url: aj.url,
+                  url: labelUrl,
                   mode: "auto",
                   stage: "Downloading",
-                  pct: 45,
-                  note: "Active on backend"
+                  pct: 50,
+                  note: "Active on Telegram/backend"
                 });
               }
             }
+            renderJobs();
+          } else if ((runC > 0 || qC > 0) && state.jobs.filter((j) => j.stage !== "Done").length === 0) {
+            state.jobs.unshift({
+              url: `Active Telegram Pipeline (${runC} run • ${qC} queue)`,
+              mode: "auto",
+              stage: runC > 0 ? "Downloading" : "Queued",
+              pct: runC > 0 ? 40 : 15,
+              note: "Live on backend"
+            });
             renderJobs();
           }
 
@@ -1026,8 +1036,7 @@
       async function submitLinks() {
         const urlArea = byId("urlInput");
         const rawText = ((urlArea && urlArea.value) || "").trim();
-        const urls = rawText.split(/[\s
-]+/).map((s) => s.trim()).filter((u) => /^https?:\/\//i.test(u));
+        const urls = rawText.split(/[\s\n]+/).map((s) => s.trim()).filter((u) => /^https?:\/\//i.test(u));
         if (!urls.length) {
           showBanner("Please enter at least one valid http(s) URL.", "err");
           return;
