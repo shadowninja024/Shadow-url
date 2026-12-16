@@ -45,6 +45,12 @@ class SpaceAwareTaskScheduler:
         except Exception:
             return 512 * 1024 * 1024
 
+    def mark_large_by_url(self, url: str, total_bytes: int = 0) -> None:
+        eff = max(int(total_bytes or 0), LARGE_TASK_THRESHOLD_BYTES)
+        for t in self._running.values():
+            if t.url == url and t.estimated_bytes < eff:
+                t.estimated_bytes = eff
+
     def reserved_bytes(self) -> int:
         total = 0
         for t in self._running.values():
@@ -54,32 +60,36 @@ class SpaceAwareTaskScheduler:
     def is_large_task_active(self) -> bool:
         return any(t.estimated_bytes >= LARGE_TASK_THRESHOLD_BYTES for t in self._running.values())
 
+    def has_any_ongoing(self) -> bool:
+        return bool(self._running) or bool(ACTIVE_JOBS)
+
     def can_admit(self, task: QueuedTask) -> tuple[bool, str]:
         free_bytes = self.get_free_disk_bytes()
         is_large = task.estimated_bytes >= LARGE_TASK_THRESHOLD_BYTES
         req_bytes = max(task.estimated_bytes, SMALL_TASK_ASSUMED_BYTES)
 
         if self.is_large_task_active():
-            return False, "large download (>200 MB) is active"
+            return False, "a >200 MB download/upload is currently running"
 
-        if is_large and self._running:
-            return False, "active download is running before starting a >200 MB task"
+        if is_large and self.has_any_ongoing():
+            return False, "waiting for active download/upload to finish before starting >200 MB task"
 
-        if not is_large and len(self._running) >= MAX_SMALL_PARALLEL_TASKS:
-            return False, "max parallel small slots are busy"
+        active_count = max(len(self._running), len(ACTIVE_JOBS))
+        if not is_large and active_count >= MAX_SMALL_PARALLEL_TASKS:
+            return False, "max parallel download slots are busy"
 
         needed_total = self.reserved_bytes() + req_bytes + SAFETY_HEADROOM_BYTES
         if free_bytes < needed_total:
             return (
                 False,
-                f"free space ({fmt_bytes(free_bytes)}) is below needed ({fmt_bytes(needed_total)})",
+                f"free /tmp space ({fmt_bytes(free_bytes)}) is below required ({fmt_bytes(needed_total)})",
             )
 
         return True, "enough space available"
 
     def queue_snapshot(self) -> dict[str, object]:
         return {
-            "running_count": len(self._running),
+            "running_count": max(len(self._running), len(ACTIVE_JOBS)),
             "queued_count": len(self._queue),
             "reserved_bytes": self.reserved_bytes(),
             "free_disk_bytes": self.get_free_disk_bytes(),
@@ -123,7 +133,7 @@ class SpaceAwareTaskScheduler:
                 estimated_bytes=eff_est,
                 runner=runner,
             )
-            had_ongoing = len(self._running) > 0
+            had_ongoing = self.has_any_ongoing()
             can_now, reason = self.can_admit(item)
             if can_now:
                 self._running[task_id] = item
@@ -133,7 +143,7 @@ class SpaceAwareTaskScheduler:
                         await send_status_msg(
                             chat_id,
                             f"⚡ Space check passed ({fmt_bytes(self.get_free_disk_bytes())} free). "
-                            f"{label}{size_txt} will be downloaded and uploaded now with live progress.",
+                            f"{label}{size_txt} will be downloaded and uploaded in parallel with live progress.",
                         )
                     except Exception:
                         pass
@@ -146,7 +156,7 @@ class SpaceAwareTaskScheduler:
                 msg_id = await send_status_msg(
                     chat_id,
                     f"⏳ Link is in queue (#{pos}) for {label}{size_note}: {reason}. "
-                    f"It will be processed after the current download and upload is completed.",
+                    f"It will be downloaded and uploaded next after the current task finishes.",
                 )
                 item.status_msg_id = msg_id
             except Exception:
@@ -159,24 +169,35 @@ class SpaceAwareTaskScheduler:
                 try:
                     await send_status_msg(
                         item.chat_id,
-                        f"▶️ Starting queued {item.label} now — live progress bar below.",
+                        f"▶️ Starting queued {item.label} now ({item.url})...",
                     )
                 except Exception:
                     pass
             await item.runner()
         except Exception as exc:
             try:
-                await send_status_msg(item.chat_id, f"❌ Task error ({item.label}): {exc}")
+                await send_status_msg(item.chat_id, f"❌ Queued task error ({item.label}): {exc}")
             except Exception:
                 pass
         finally:
+            next_items: list[QueuedTask] = []
             async with self._lock:
                 self._running.pop(item.task_id, None)
                 self._queue = [
                     q for q in self._queue
                     if not (q.task_id in ACTIVE_JOBS and ACTIVE_JOBS[q.task_id].get("cancelled"))
                 ]
-                await self._dispatch_eligible_locked()
+                still_waiting: list[QueuedTask] = []
+                for q_item in self._queue:
+                    ok, _ = self.can_admit(q_item)
+                    if ok:
+                        self._running[q_item.task_id] = q_item
+                        next_items.append(q_item)
+                    else:
+                        still_waiting.append(q_item)
+                self._queue = still_waiting
+            for nxt in next_items:
+                await self._execute_task(nxt)
 
     async def _dispatch_eligible_locked(self) -> None:
         still_waiting: list[QueuedTask] = []
