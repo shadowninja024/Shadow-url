@@ -29,6 +29,8 @@ app = FastAPI()
 
 async def _estimate_link_bytes(url: str) -> int:
     """Best-effort size probe so space-aware scheduler knows if a task is small (~10-20 MB) or large (~1 GB)."""
+    if TASK_SCHEDULER.is_large_task_active():
+        return LARGE_TASK_THRESHOLD_BYTES if "LARGE_TASK_THRESHOLD_BYTES" in globals() else SMALL_TASK_ASSUMED_BYTES
     path_ext = os.path.splitext(urlparse(url).path or "")[1].lower()
     if _is_bunkr_url(url) or _is_zip_url(url) or path_ext in {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts", ".zip"}:
         parsed = urlparse(url)
@@ -112,7 +114,24 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
 
 
 async def _process_webhook(request: Request):
-    data = await request.json()
+    try:
+        data = await request.json()
+    except Exception:
+        return {"ok": True}
+    try:
+        return await _process_webhook_inner(data)
+    except Exception as exc:
+        try:
+            msg = (data or {}).get("message") or (data or {}).get("edited_message") or {}
+            cid = (msg.get("chat") or {}).get("id")
+            if cid:
+                await send_status_msg(cid, f"❌ Webhook error: {exc}")
+        except Exception:
+            pass
+        return {"ok": True}
+
+
+async def _process_webhook_inner(data: dict):
     update_id = data.get("update_id")
     if mark_update_seen(update_id):
         return {"ok": True}
@@ -158,7 +177,9 @@ async def _process_webhook(request: Request):
         await send_status_msg(chat_id, "Not allowed.")
         return {"ok": True}
 
-    if text in {"/status", "/queue"}:
+    raw_cmd = text.split()[0].split("@", 1)[0].lower() if text.startswith("/") else ""
+
+    if raw_cmd in {"/status", "/queue"}:
         snap = TASK_SCHEDULER.queue_snapshot()
         free_b = int(snap["free_disk_bytes"])
         res_b = int(snap["reserved_bytes"])
@@ -176,11 +197,11 @@ async def _process_webhook(request: Request):
         )
         return {"ok": True}
 
-    if text == "/start":
+    if raw_cmd == "/start":
         await send_status_msg(chat_id, "Bot ready. Send a link or /unzip <zip_url>.")
         return {"ok": True}
 
-    if text.startswith("/unzip"):
+    if raw_cmd == "/unzip":
         parts = text.split(maxsplit=1)
         target_url = parts[1].strip() if len(parts) > 1 else ""
         if not (target_url.startswith("http://") or target_url.startswith("https://")):
