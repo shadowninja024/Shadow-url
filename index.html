@@ -1003,9 +1003,7 @@
             }
           }
 
-          if (syncedJobs.length > 0 || (Number(data.running_count || 0) === 0 && Number(data.queued_count || 0) === 0)) {
-            state.jobs = syncedJobs.slice(-10).reverse();
-          }
+          state.jobs = syncedJobs.slice(-10).reverse();
           renderJobs();
 
           if (showFeedback) {
