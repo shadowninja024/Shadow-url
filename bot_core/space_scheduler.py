@@ -35,7 +35,11 @@ def purge_tmp(min_age_s: float = 0.0) -> dict:
     """Delete leftovers in /tmp (old downloads, copied binaries, caches) and report what was there.
     Entries modified less than `min_age_s` seconds ago are kept (a job may be using them)."""
     base = tempfile.gettempdir()
+    # SAFETY: only ever delete this bot's own leftovers. Vercel installs the Python packages (fastapi, anyio,
+    # numpy, ...) into /tmp at runtime - deleting anything else would break the whole app.
     keep = {"shadow_live_progress.json"}
+    ours = ("shadow_",)
+    ours_exact = {"ffmpeg_bin"}
     try:
         u = shutil.disk_usage(base)
         before = {"total": u.total, "used": u.used, "free": u.free}
@@ -53,7 +57,8 @@ def purge_tmp(min_age_s: float = 0.0) -> dict:
             young = (now - e.stat(follow_symlinks=False).st_mtime) < min_age_s
         except OSError:
             young = False
-        if e.name in keep or young:
+        deletable = (e.name.startswith(ours) or e.name in ours_exact) and e.name not in keep
+        if not deletable or young:
             kept.append({"name": e.name, "size": fmt_bytes(size)})
             continue
         try:
