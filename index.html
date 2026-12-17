@@ -469,6 +469,14 @@
       color: #fecdd3;
     }
 
+
+    .job-cancel {
+      margin-top: 8px; width: 100%; padding: 9px 12px; border-radius: 10px; cursor: pointer;
+      font: inherit; font-weight: 700; font-size: 13px; color: #fecaca;
+      background: rgba(127, 29, 29, 0.35); border: 1px solid rgba(248, 113, 113, 0.55);
+    }
+    .job-cancel:disabled { opacity: .55; cursor: default; }
+    .job-stale { margin-top: 6px; font-size: 12px; color: #fbbf24; }
     .job-list {
       display: flex;
       flex-direction: column;
@@ -860,10 +868,15 @@
           .replace(/"/g, "&quot;");
       }
 
+      const cancelling = new Set();
+      function isFinished(job) {
+        return ["Done", "Cancelled", "Failed"].includes(job.stage);
+      }
+
       function renderJobs() {
         const el = byId("jobList");
         const pill = byId("activeCountPill");
-        const activeCount = state.jobs.filter((j) => j.stage !== "Done").length;
+        const activeCount = state.jobs.filter((j) => !isFinished(j)).length;
         if (pill) pill.textContent = `${activeCount} ACTIVE`;
         if (!el) return;
 
@@ -874,7 +887,7 @@
 
         el.innerHTML = state.jobs.map((job) => {
           const cls =
-            job.stage === "Done" ? "stage-done" :
+            isFinished(job) ? "stage-done" :
             job.stage === "Uploading" ? "stage-uploading" :
             job.stage === "Downloading" ? "stage-downloading" : "stage-queued";
           return `
@@ -891,6 +904,8 @@
                 <span>Telegram Mirror</span>
                 <span>${Math.round(job.pct)}%</span>
               </div>
+              ${job.stale ? `<div class="job-stale">No update for ${job.ageS || "45+"}s — backend instance may be idle or the job is stalled.</div>` : ""}
+              ${(job.jobId && !isFinished(job)) ? `<button type="button" class="job-cancel" data-cancel="${escapeHtml(job.jobId)}" ${job.cancelling ? "disabled" : ""}>${job.cancelling ? "Cancelling..." : "❌ Cancel"}</button>` : ""}
             </div>
           `;
         }).join("");
@@ -946,9 +961,10 @@
           const res = await fetchWithTimeout(`${base}/api/web/status`, { method: "GET" }, 5000);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = await res.json();
+          if (data && data.ok === false) throw new Error(data.error || "Status error");
 
           if (connVal) connVal.textContent = "Live Backend";
-          if (byId("connSubVal")) byId("connSubVal").textContent = `OK • Missing vars: ${(data.missing_vars || []).length}`;
+          if (byId("connSubVal")) byId("connSubVal").textContent = `OK • Missing vars: ${(data.missing_vars || []).length} • KV: ${data.kv_enabled ? "on" : "off"}`;
           if (badge) badge.textContent = "API: ONLINE";
 
           if (data.free_disk && byId("freeDiskVal")) byId("freeDiskVal").textContent = data.free_disk;
@@ -968,13 +984,16 @@
               for (const item of pList) {
                 if (!item || (!item.url && !item.telegram_text)) continue;
                 const isDone = Boolean(item.done) || Number(item.pct || 0) >= 100;
-                const stageName = isDone ? "Done" : (item.stage || "Downloading");
+                const stageName = isDone ? (item.stage === "Cancelled" || item.stage === "Failed" ? item.stage : "Done") : (item.stage || "Downloading");
                 const tgText = String(item.telegram_text || item.note || "").trim();
                 const pctNum = isDone ? 100 : Math.max(0, Math.min(100, Number(item.pct || 0)));
                 syncedJobs.push({
                   jobId: item.job_id || "",
                   url: item.url || "",
                   mode: "auto",
+                  stale: Boolean(item.stale),
+                  ageS: item.age_s || 0,
+                  cancelling: cancelling.has(item.job_id) && !isDone,
                   stage: stageName,
                   pct: pctNum,
                   note: tgText || stageName,
@@ -1041,7 +1060,9 @@
 
         showBanner(`Dispatching ${urls.length} link(s) to ${base}/api/web/submit...`, "ok");
         try {
-          const res = await fetchWithTimeout(`${base}/api/web/submit`, {
+          // The backend keeps this request open until the job finishes (Vercel only runs a function while a
+          // request is in flight). Read the first line (= "started"), then drain the rest in the background.
+          const res = await fetch(`${base}/api/web/submit`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -1049,10 +1070,31 @@
               mode: state.mode,
               chat_id: chatId
             })
-          }, 8000);
-          const data = await res.json();
-          if (!res.ok || data.ok === false) {
-            throw new Error(data.error || `HTTP ${res.status}`);
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          let data;
+          const ctype = res.headers.get("content-type") || "";
+          if (ctype.includes("ndjson") && res.body) {
+            const reader = res.body.getReader();
+            const dec = new TextDecoder();
+            let buf = "";
+            while (!data) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buf += dec.decode(value, { stream: true });
+              const nl = buf.indexOf("\n");
+              if (nl >= 0) { data = JSON.parse(buf.slice(0, nl)); buf = buf.slice(nl + 1); }
+            }
+            if (!data) throw new Error("Empty response from backend");
+            (async () => {
+              try { while (!(await reader.read()).done) {} } catch (_) {}
+              refreshStatus(false);
+            })();
+          } else {
+            data = await res.json();
+          }
+          if (data.ok === false) {
+            throw new Error(data.error || "Submit failed");
           }
 
           const dispatched = Array.isArray(data.submitted) && data.submitted.length ? data.submitted : urls;
@@ -1126,6 +1168,33 @@
 
       const subBtn = byId("btnSubmit");
       if (subBtn) subBtn.addEventListener("click", submitLinks);
+
+      const jobListEl = byId("jobList");
+      if (jobListEl) {
+        jobListEl.addEventListener("click", async (e) => {
+          const btn = e.target.closest("[data-cancel]");
+          if (!btn) return;
+          const jobId = btn.getAttribute("data-cancel");
+          cancelling.add(jobId);
+          btn.disabled = true;
+          btn.textContent = "Cancelling...";
+          try {
+            const res = await fetchWithTimeout(`${getBaseUrl()}/api/web/cancel`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ job_id: jobId })
+            }, 8000);
+            const data = await res.json();
+            if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+            addLog("Cancel requested", jobId);
+            showBanner("Cancel sent — the bot stops at the next chunk.", "ok");
+          } catch (err) {
+            cancelling.delete(jobId);
+            showBanner(`Cancel failed: ${err.message}`, "err");
+          }
+          refreshStatus(false);
+        });
+      }
 
       const refBtn = byId("btnRefresh");
       if (refBtn) refBtn.addEventListener("click", () => refreshStatus(true));
