@@ -509,6 +509,14 @@ async def _process_webhook_inner(data: dict):
     return {"ok": True}
 
 
+@app.get("/api/web/cleanup")
+async def web_cleanup():
+    """Frees /tmp and shows what was using it. Open https://<your-app>/api/web/cleanup in a browser."""
+    from bot_core.space_scheduler import purge_tmp
+    busy = bool(TASK_SCHEDULER.has_any_ongoing())
+    return JSONResponse(await asyncio.to_thread(purge_tmp, 300.0 if busy else 0.0))
+
+
 @app.get("/")
 def root():
     if ROOT_HTML_PATH.is_file():
