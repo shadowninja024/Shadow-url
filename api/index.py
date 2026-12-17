@@ -64,6 +64,19 @@ async def _show_error(request: Request, exc: Exception):
     )
 
 
+async def _auto_free_tmp() -> None:
+    """If this instance's /tmp is nearly full, delete leftovers from old/failed jobs."""
+    try:
+        from bot_core.space_scheduler import purge_tmp
+        if TASK_SCHEDULER is None or TASK_SCHEDULER.get_free_disk_bytes() > 300 * 1024 * 1024:
+            return
+        busy = TASK_SCHEDULER.has_any_ongoing()
+        info = await asyncio.to_thread(purge_tmp, 300.0 if busy else 0.0)
+        _dbg_log(f"auto purge tmp: removed={info.get('removed_from_tmp')} free_after={info.get('free_after')}")
+    except Exception as exc:
+        _dbg_log(f"auto purge failed: {exc}")
+
+
 ROOT_HTML_PATH = Path(__file__).resolve().parent.parent / "index.html"
 
 
@@ -300,6 +313,7 @@ async def web_progress():
 
 @app.get("/api/web/status")
 async def web_status():
+    await _auto_free_tmp()
     # Never return HTTP 500 here: the website uses this endpoint as its "is the backend alive" check.
     try:
         snap = _safe_snapshot()
@@ -406,6 +420,7 @@ async def web_submit(payload: WebSubmitPayload):
 
 
 async def _process_webhook(request: Request):
+    await _auto_free_tmp()
     try:
         data = await request.json()
     except Exception as exc:
