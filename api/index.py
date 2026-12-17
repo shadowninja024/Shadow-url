@@ -52,6 +52,18 @@ app.add_middleware(
 )
 
 URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"\')\]]+", re.IGNORECASE)
+@app.exception_handler(Exception)
+async def _show_error(request: Request, exc: Exception):
+    """Return the real error (instead of a blank 'Internal Server Error') so it can be read and fixed."""
+    tb = traceback.extract_tb(exc.__traceback__)
+    where = f"{tb[-1].filename.split('/')[-1]}:{tb[-1].lineno}" if tb else "?"
+    print("[SHADOW_ERR]", traceback.format_exc())
+    return JSONResponse(
+        {"error": f"{type(exc).__name__}: {str(exc)[:300]}", "where": where, "path": request.url.path},
+        status_code=500,
+    )
+
+
 ROOT_HTML_PATH = Path(__file__).resolve().parent.parent / "index.html"
 
 
