@@ -15,6 +15,73 @@ SAFETY_HEADROOM_BYTES = int((os.environ.get("TMP_SAFETY_HEADROOM_MB") or "16").s
 MAX_SMALL_PARALLEL_TASKS = int((os.environ.get("MAX_PARALLEL_TASKS") or "2").strip() or "2")
 
 
+def _path_size(path: str) -> int:
+    try:
+        if os.path.islink(path) or os.path.isfile(path):
+            return os.lstat(path).st_size
+        total = 0
+        for root, _dirs, files in os.walk(path):
+            for f in files:
+                try:
+                    total += os.lstat(os.path.join(root, f)).st_size
+                except OSError:
+                    pass
+        return total
+    except OSError:
+        return 0
+
+
+def purge_tmp(min_age_s: float = 0.0) -> dict:
+    """Delete leftovers in /tmp (old downloads, copied binaries, caches) and report what was there.
+    Entries modified less than `min_age_s` seconds ago are kept (a job may be using them)."""
+    base = tempfile.gettempdir()
+    keep = {"shadow_live_progress.json"}
+    try:
+        u = shutil.disk_usage(base)
+        before = {"total": u.total, "used": u.used, "free": u.free}
+    except Exception:
+        before = {"total": 0, "used": 0, "free": 0}
+    now = time.time()
+    removed, kept = [], []
+    try:
+        entries = list(os.scandir(base))
+    except Exception:
+        entries = []
+    for e in entries:
+        size = _path_size(e.path)
+        try:
+            young = (now - e.stat(follow_symlinks=False).st_mtime) < min_age_s
+        except OSError:
+            young = False
+        if e.name in keep or young:
+            kept.append({"name": e.name, "size": fmt_bytes(size)})
+            continue
+        try:
+            if e.is_dir(follow_symlinks=False):
+                shutil.rmtree(e.path, ignore_errors=True)
+            else:
+                os.remove(e.path)
+            removed.append({"name": e.name, "size": fmt_bytes(size), "_b": size})
+        except Exception:
+            kept.append({"name": e.name, "size": fmt_bytes(size)})
+    removed.sort(key=lambda x: -x["_b"])
+    freed = sum(r.pop("_b") for r in removed)
+    try:
+        after_free = shutil.disk_usage(base).free
+    except Exception:
+        after_free = before["free"]
+    return {
+        "tmp_dir": base,
+        "disk_total": fmt_bytes(before["total"]),
+        "disk_used_before": fmt_bytes(before["used"]),
+        "free_before": fmt_bytes(before["free"]),
+        "free_after": fmt_bytes(after_free),
+        "removed_from_tmp": fmt_bytes(freed),
+        "removed": removed[:15],
+        "kept": kept[:15],
+    }
+
+
 @dataclass(order=True)
 class QueuedTask:
     seq: int
@@ -81,6 +148,13 @@ class SpaceAwareTaskScheduler:
         # Use a lightweight headroom (default 16 MB) instead of a 128 MB reserve so warm
         # Vercel /tmp partitions (~66 MB free) can still run downloads instead of getting stuck.
         needed_total = req_bytes + SAFETY_HEADROOM_BYTES
+        if free_bytes < needed_total:
+            # Leftovers from earlier jobs can eat /tmp on a warm instance: clean up, then re-check.
+            try:
+                purge_tmp(min_age_s=300.0 if self.has_any_ongoing() else 0.0)
+            except Exception:
+                pass
+            free_bytes = self.get_free_disk_bytes()
         if free_bytes < needed_total:
             return (
                 False,
