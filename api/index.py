@@ -1,11 +1,14 @@
 import asyncio
+import json
 import os
 import re
+import time
+import traceback
 from pathlib import Path
 from urllib.parse import urlparse
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from bot_core import (
@@ -29,7 +32,7 @@ from bot_core import (
     missing_vars,
     send_status_msg,
 )
-from bot_core.config_and_ui import BOT_TOKEN, OWNER_ID, fetch_remote_live_progress
+from bot_core.config_and_ui import BOT_TOKEN, OWNER_ID, fetch_remote_live_progress, kv_enabled, request_cancel
 
 
 def _dbg_log(msg: str) -> None:
@@ -120,7 +123,7 @@ async def _run_scheduled(chat_id: int, url: str, label: str, estimated_bytes: in
         label=label,
         runner=runner,
     )
-    _dbg_log(f"scheduled submit chat={chat_id} label={label} est={est} url={url}")
+    _dbg_log(f"scheduled submit chat={chat_id} label={label} est={estimated_bytes} url={url}")
     if task is not None:
         try:
             await task
@@ -203,41 +206,69 @@ def _status_payload() -> dict:
     }
 
 
-@app.get("/api/web/progress")
-async def web_progress():
-    now = __import__("time").time()
-    try:
-        store = await fetch_remote_live_progress()
-    except Exception:
-        store = {}
-    now = __import__("time").time()
-    items = []
-    for jid, lp in list(store.items())[-10:]:
+STALE_AFTER_S = 45          # no update for this long -> flagged "stalled" in the UI
+KEEP_ACTIVE_S = 15 * 60     # unfinished jobs stay visible this long
+KEEP_DONE_S = 5 * 60        # finished jobs stay visible this long
+
+
+def _stage_label(lp: dict, done: bool) -> str:
+    if done:
+        low = str(lp.get("stage") or "").lower()
+        return "Cancelled" if ("cancel" in low or "⛔" in low) else ("Failed" if "❌" in str(lp.get("stage") or "") else "Done")
+    raw = str(lp.get("stage") or "").lower()
+    if "upload" in raw:
+        return "Uploading"
+    if "queue" in raw:
+        return "Queued"
+    if "cancelling" in raw:
+        return "Cancelling"
+    return "Downloading"
+
+
+def _progress_items(store: dict) -> list[dict]:
+    now = time.time()
+    items: list[dict] = []
+    for jid, lp in store.items():
         if not isinstance(lp, dict):
             continue
-        if (now - float(lp.get("updated_at") or 0)) > 120:
+        age = now - float(lp.get("updated_at") or 0)
+        done = bool(lp.get("done")) or float(lp.get("pct") or 0) >= 100.0
+        if age > (KEEP_DONE_S if done else KEEP_ACTIVE_S):
             continue
-        pct = float(lp.get("pct") or 0.0)
-        done = bool(lp.get("done")) or pct >= 100.0
+        local = ACTIVE_JOBS.get(jid) or {}
         tg_text = str(lp.get("telegram_text") or lp.get("text") or "").strip()
-        stage_raw = str(lp.get("stage") or "").strip()
-        stage = "Done" if done else ("Uploading" if "upload" in stage_raw.lower() else ("Queued" if "queue" in stage_raw.lower() else "Downloading"))
         items.append({
             "job_id": jid,
-            "url": lp.get("url") or "",
-            "stage": stage,
-            "pct": 100.0 if done else round(pct, 1),
-            "note": tg_text or stage_raw or "Working",
+            "url": lp.get("url") or local.get("url") or "",
+            "stage": _stage_label(lp, done),
+            "pct": 100.0 if done else round(float(lp.get("pct") or 0.0), 1),
+            "note": tg_text or str(lp.get("stage") or "Working"),
             "telegram_text": tg_text,
             "done": done,
+            "cancelled": bool(local.get("cancelled")),
+            "stale": (not done) and age > STALE_AFTER_S,
+            "age_s": int(age),
+            "updated_at": lp.get("updated_at", 0),
         })
-    return {"ok": True, "progress": items}
+    items.sort(key=lambda i: i["updated_at"])
+    return items[-12:]
 
 
-@app.get("/api/web/status")
-async def web_status():
-    now = __import__("time").time()
-    snap = TASK_SCHEDULER.queue_snapshot() if TASK_SCHEDULER is not None else {
+async def _safe_store() -> dict:
+    try:
+        store = await fetch_remote_live_progress()
+        return store if isinstance(store, dict) else {}
+    except Exception:
+        return {}
+
+
+def _safe_snapshot() -> dict:
+    try:
+        if TASK_SCHEDULER is not None:
+            return TASK_SCHEDULER.queue_snapshot()
+    except Exception:
+        pass
+    return {
         "running_count": len(ACTIVE_JOBS),
         "queued_count": 0,
         "reserved_bytes": 0,
@@ -245,56 +276,71 @@ async def web_status():
         "large_task_active": False,
         "queued_items": [],
     }
+
+
+@app.get("/api/web/progress")
+async def web_progress():
     try:
-        store = await fetch_remote_live_progress()
-    except Exception:
-        store = {}
+        return {"ok": True, "progress": _progress_items(await _safe_store())}
+    except Exception as exc:
+        return {"ok": False, "progress": [], "error": f"{type(exc).__name__}: {exc}"}
 
-    active_list = []
-    for jid, info in ACTIVE_JOBS.items():
-        lp = store.get(jid) or {}
-        tg_text = str(lp.get("telegram_text") or lp.get("text") or "").strip()
-        active_list.append({
-            "job_id": jid,
-            "chat_id": info.get("chat_id"),
-            "url": info.get("url"),
-            "cancelled": bool(info.get("cancelled")),
-            "pct": lp.get("pct", 0),
-            "stage": lp.get("stage", "Working"),
-            "telegram_text": tg_text,
-            "done": bool(lp.get("done")),
-        })
 
-    recent_progress = []
-    for jid, lp in list(store.items())[-10:]:
-        if not isinstance(lp, dict):
-            continue
-        if (now - float(lp.get("updated_at") or 0)) > 120:
-            continue
-        tg_text = str(lp.get("telegram_text") or lp.get("text") or "").strip()
-        recent_progress.append({
-            "job_id": jid,
-            "url": lp.get("url") or "",
-            "stage": lp.get("stage") or "Working",
-            "pct": lp.get("pct", 0),
-            "telegram_text": tg_text,
-            "done": bool(lp.get("done")),
-            "updated_at": lp.get("updated_at", 0),
-        })
+@app.get("/api/web/status")
+async def web_status():
+    # Never return HTTP 500 here: the website uses this endpoint as its "is the backend alive" check.
+    try:
+        snap = _safe_snapshot()
+        items = _progress_items(await _safe_store())
+        live_active = [i for i in items if not i["done"]]
+        known = {i["job_id"] for i in live_active}
+        active_list = list(live_active)
+        for jid, info in list(ACTIVE_JOBS.items()):
+            if jid not in known:
+                active_list.append({
+                    "job_id": jid,
+                    "url": info.get("url"),
+                    "stage": "Working",
+                    "pct": 0,
+                    "telegram_text": "",
+                    "done": False,
+                    "cancelled": bool(info.get("cancelled")),
+                    "stale": False,
+                })
+        return {
+            "ok": True,
+            "missing_vars": missing_vars(),
+            "kv_enabled": kv_enabled(),
+            "free_disk": fmt_bytes(int(snap.get("free_disk_bytes") or 0)),
+            "reserved_space": fmt_bytes(int(snap.get("reserved_bytes") or 0)),
+            "running_count": max(int(snap.get("running_count") or 0), len(live_active)),
+            "queued_count": snap.get("queued_count", 0),
+            "large_task_active": snap.get("large_task_active", False),
+            "active_jobs": active_list,
+            "queued_items": snap.get("queued_items", []),
+            "recent_progress": items,
+        }
+    except Exception as exc:
+        _dbg_log(f"web_status error: {exc}\n{traceback.format_exc()}")
+        return {
+            "ok": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "missing_vars": [],
+            "active_jobs": [],
+            "recent_progress": [],
+        }
 
-    payload_out = {
-        "ok": True,
-        "missing_vars": missing_vars(),
-        "free_disk": fmt_bytes(int(snap.get("free_disk_bytes") or 0)),
-        "reserved_space": fmt_bytes(int(snap.get("reserved_bytes") or 0)),
-        "running_count": snap.get("running_count", 0),
-        "queued_count": snap.get("queued_count", 0),
-        "large_task_active": snap.get("large_task_active", False),
-        "active_jobs": active_list,
-        "queued_items": snap.get("queued_items", []),
-        "recent_progress": recent_progress,
-    }
-    return payload_out
+
+class WebCancelPayload(BaseModel):
+    job_id: str
+
+
+@app.post("/api/web/cancel")
+async def web_cancel(payload: WebCancelPayload):
+    ok = await request_cancel(payload.job_id)
+    if not ok:
+        return {"ok": False, "error": "Job not found on this instance and shared KV is not configured."}
+    return {"ok": True, "job_id": payload.job_id, "shared_kv": kv_enabled()}
 
 
 @app.post("/api/web/submit")
@@ -316,27 +362,35 @@ async def web_submit(payload: WebSubmitPayload):
         return {"ok": False, "error": "No valid http(s) URL found in input."}
 
     mode = (payload.mode or "auto").strip().lower()
-    dispatched: list[str] = []
-    for u in urls:
-        # Run with a short initial window so Vercel keeps CPU active during resolution/start,
-        # while letting any ongoing work continue if still running.
-        t = asyncio.create_task(_dispatch_single_url(target_chat, u, mode=mode))
-        try:
-            await asyncio.wait_for(asyncio.shield(t), timeout=12.0)
-        except asyncio.TimeoutError:
-            _dbg_log(f"web_submit 12s shield timeout (job still running in background): {u}")
-        except Exception as exc:
-            import traceback
-            _dbg_log(f"web_submit dispatch error for {u}: {exc}\n{traceback.format_exc()}")
-        dispatched.append(u)
 
-    return {
-        "ok": True,
-        "chat_id": target_chat,
-        "mode": mode,
-        "submitted": dispatched,
-        "count": len(dispatched),
-    }
+    # Start every job as an independent task (NOT tied to the HTTP response), then keep THIS request
+    # open until they finish. On Vercel a function only keeps running while a request is in flight;
+    # previously the response returned after 12s and the job was frozen/killed mid-transfer.
+    tasks = [asyncio.create_task(_dispatch_single_url(target_chat, u, mode=mode)) for u in urls]
+
+    async def _stream():
+        yield json.dumps({
+            "ok": True,
+            "event": "started",
+            "chat_id": target_chat,
+            "mode": mode,
+            "submitted": urls,
+            "count": len(urls),
+        }) + "\n"
+        pending = set(tasks)
+        while pending:
+            done, pending = await asyncio.wait(pending, timeout=5.0)
+            for t in done:
+                if not t.cancelled() and t.exception() is not None:
+                    _dbg_log(f"web_submit job error: {t.exception()!r}")
+            yield json.dumps({"event": "heartbeat", "running": len(pending), "t": int(time.time())}) + "\n"
+        yield json.dumps({"event": "finished"}) + "\n"
+
+    return StreamingResponse(
+        _stream(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
 
 
 async def _process_webhook(request: Request):
@@ -381,18 +435,12 @@ async def _process_webhook_inner(data: dict):
 
         if cb_data.startswith("cancel:"):
             job_id = cb_data.split(":", 1)[1]
-            if job_id in ACTIVE_JOBS:
-                ACTIVE_JOBS[job_id]["cancelled"] = True
+            found = await request_cancel(job_id)
+            if found:
                 await answer_callback(cb_id, "Cancelling...")
             else:
-                await answer_callback(cb_id, "Already finished or expired.")
-                if chat_id and message_id:
-                    client = await get_http_client()
-                    await client.post(
-                        f"https://api.telegram.org/bot{BOT_TOKEN}/editMessageReplyMarkup",
-                        json={"chat_id": chat_id, "message_id": message_id, "reply_markup": {"inline_keyboard": []}},
-                        timeout=10.0,
-                    )
+                # Job lives on another serverless instance and shared KV is not configured.
+                await answer_callback(cb_id, "Cannot reach the running job (add Upstash/KV env vars for cross-instance cancel).")
         return {"ok": True}
 
     msg = data.get("message") or data.get("edited_message")
