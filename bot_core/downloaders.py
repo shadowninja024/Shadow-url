@@ -64,13 +64,43 @@ def _get_ffmpeg() -> str | None:
             return src
     except Exception:
         pass
+
+    # The bundled binary is read-only/not executable (Vercel), so it would have to be COPIED into
+    # /tmp, which costs its whole size for the life of the instance. On a small /tmp that leaves no
+    # room for downloads, so only copy when plenty of space remains afterwards.
+    tmp_base = tempfile.gettempdir()
+    dst = os.path.join(tmp_base, "ffmpeg_bin")
     try:
-        dst = os.path.join(tempfile.gettempdir(), "ffmpeg_bin")
-        if not os.path.exists(dst):
-            shutil.copy2(src, dst)
-            os.chmod(dst, 0o755)
+        size = os.path.getsize(src)
+        free = shutil.disk_usage(tmp_base).free
+    except Exception:
+        return None
+    already = os.path.exists(dst)
+    min_after = int(float(os.environ.get("FFMPEG_MIN_FREE_AFTER_MB", "0") or "0") * 1024 * 1024)
+    need_after = max(min_after, 2 * PART_BYTES + 32 * 1024 * 1024)  # time-split peaks at ~2 parts
+    free_after = free if already else free - size
+    if free_after < need_after:
+        if already:  # give the space back to downloads
+            try:
+                os.remove(dst)
+            except Exception:
+                pass
+        print(f"[ffmpeg] not copied to /tmp (free after copy {free_after >> 20} MB < {need_after >> 20} MB): using byte-range split")
+        return None
+    try:
+        if already and os.access(dst, os.X_OK) and os.path.getsize(dst) == size:
+            return dst
+        part = dst + ".tmp"
+        shutil.copyfile(src, part)
+        os.chmod(part, 0o755)
+        os.replace(part, dst)
         return dst
     except Exception:
+        for junk in (dst + ".tmp", dst):  # never leave a half-copied binary behind
+            try:
+                os.remove(junk)
+            except Exception:
+                pass
         return None
 
 
