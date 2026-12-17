@@ -5,6 +5,12 @@ import time
 import uuid
 from pyrogram import Client
 
+try:
+    from pyrogram import StopTransmission
+except Exception:  # pragma: no cover
+    class StopTransmission(Exception):
+        pass
+
 from .config_and_ui import (
     API_HASH,
     API_ID,
@@ -185,7 +191,9 @@ async def send_doc_via_user_session(
     async def on_progress(current: int, total: int) -> None:
         nonlocal last_ui_update
         if tracker.is_cancelled():
-            raise JobCancelled()
+            # Pyrogram swallows ordinary exceptions raised inside progress callbacks;
+            # only StopTransmission actually aborts the upload.
+            raise StopTransmission()
         now = time.monotonic()
         if (now - last_ui_update) < PROGRESS_EDIT_INTERVAL and current < total:
             return
@@ -256,7 +264,9 @@ async def send_doc_via_user_session(
                     doc_kwargs["thumb"] = thumb_path
                 return await app_client.send_document(**doc_kwargs)
 
-            await asyncio.shield(_send_streamable())
+            sent_msg = await asyncio.shield(_send_streamable())
+            if tracker.is_cancelled() or sent_msg is None:
+                raise JobCancelled()
 
             if BOT_TOKEN and kind != "video" and str(target) != str(chat_id):
                 try:

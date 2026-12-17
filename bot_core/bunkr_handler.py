@@ -440,7 +440,7 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
                         try:
                             try:
                                 from .media_preview import _build_video_thumbnail
-                                thumb_path, vid_w, vid_h, vid_dur = await asyncio.to_thread(
+                                thumb_path, vid_dur, vid_w, vid_h = await asyncio.to_thread(
                                     _build_video_thumbnail, part_path, part_thumb_dir, part_title, fmt_bytes(written)
                                 )
                             except Exception:

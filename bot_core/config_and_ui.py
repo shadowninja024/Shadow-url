@@ -147,54 +147,97 @@ def _kv_config() -> tuple[str, str]:
     return url, token
 
 
-async def _push_kv_progress(payload_map: dict[str, dict[str, object]]) -> None:
-    import json
+def kv_enabled() -> bool:
+    url, token = _kv_config()
+    return bool(url and token)
+
+
+PROGRESS_HASH = "shadow:progress"
+CANCEL_PREFIX = "shadow:cancel:"
+
+
+async def _kv_pipeline(commands: list[list[str]], timeout: float = 5.0) -> list | None:
+    """Runs Redis commands through the Upstash/Vercel KV REST pipeline. Returns list of results or None."""
     url, token = _kv_config()
     if not url or not token:
-        return
+        return None
     try:
         client = await get_http_client()
-        await client.post(
-            f"{url}/set/shadow_live_progress",
+        res = await client.post(
+            f"{url}/pipeline",
             headers={"Authorization": f"Bearer {token}"},
-            content=json.dumps(payload_map),
-            timeout=5.0,
+            json=commands,
+            timeout=timeout,
         )
+        if res.status_code != 200:
+            return None
+        body = res.json()
+        if isinstance(body, list):
+            return [(item or {}).get("result") if isinstance(item, dict) else item for item in body]
     except Exception:
         pass
+    return None
+
+
+async def _push_kv_progress(payload_map: dict[str, dict[str, object]]) -> None:
+    import json
+    cmds: list[list[str]] = []
+    for jid, entry in payload_map.items():
+        cmds.append(["HSET", PROGRESS_HASH, jid, json.dumps(entry)])
+    if cmds:
+        cmds.append(["EXPIRE", PROGRESS_HASH, "3600"])
+        await _kv_pipeline(cmds)
 
 
 async def fetch_remote_live_progress() -> dict[str, dict[str, object]]:
     import json
     merged = _load_disk_progress()
     merged.update(LIVE_PROGRESS)
-    url, token = _kv_config()
-    if url and token:
-        try:
-            client = await get_http_client()
-            res = await client.get(
-                f"{url}/get/shadow_live_progress",
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=5.0,
-            )
-            if res.status_code == 200:
-                body = res.json()
-                raw_val = body.get("result")
-                if isinstance(raw_val, str) and raw_val:
-                    parsed = json.loads(raw_val)
-                    if isinstance(parsed, dict):
-                        for k, v in parsed.items():
-                            if isinstance(v, dict):
-                                cur = merged.get(k)
-                                if not cur or float(v.get("updated_at") or 0) >= float(cur.get("updated_at") or 0):
-                                    merged[k] = v
-                elif isinstance(raw_val, dict):
-                    for k, v in raw_val.items():
-                        if isinstance(v, dict):
-                            merged[k] = v
-        except Exception:
-            pass
+    out = await _kv_pipeline([["HGETALL", PROGRESS_HASH]])
+    if out and isinstance(out[0], list):
+        flat = out[0]
+        for i in range(0, len(flat) - 1, 2):
+            try:
+                v = json.loads(flat[i + 1])
+            except Exception:
+                continue
+            if isinstance(v, dict):
+                k = str(flat[i])
+                cur = merged.get(k)
+                if not cur or float(v.get("updated_at") or 0) >= float(cur.get("updated_at") or 0):
+                    merged[k] = v
     return merged
+
+
+async def request_cancel(job_id: str) -> bool:
+    """Flags a job as cancelled in this process AND in shared KV (so another Vercel instance sees it)."""
+    job_id = (job_id or "").strip()
+    if not job_id:
+        return False
+    local_hit = False
+    if job_id in ACTIVE_JOBS:
+        ACTIVE_JOBS[job_id]["cancelled"] = True
+        local_hit = True
+    kv_hit = False
+    if kv_enabled():
+        out = await _kv_pipeline([["SET", CANCEL_PREFIX + job_id, "1", "EX", "3600"]])
+        kv_hit = bool(out)
+    return local_hit or kv_hit
+
+
+async def _cancel_watcher(job_id: str) -> None:
+    """Polls shared KV so a cancel press handled by ANOTHER serverless instance still stops this job."""
+    try:
+        while job_id in ACTIVE_JOBS:
+            if ACTIVE_JOBS[job_id].get("cancelled"):
+                return
+            out = await _kv_pipeline([["GET", CANCEL_PREFIX + job_id]], timeout=4.0)
+            if out and out[0]:
+                ACTIVE_JOBS[job_id]["cancelled"] = True
+                return
+            await asyncio.sleep(2.0)
+    except Exception:
+        pass
 
 
 class ProgressTracker:
@@ -205,6 +248,12 @@ class ProgressTracker:
         self.loop = loop
         self.last_edit = 0.0
         self.last_text = ""
+        self._last_push = 0.0
+        if kv_enabled():
+            try:
+                loop.create_task(_cancel_watcher(job_id))
+            except Exception:
+                pass
 
     def is_cancelled(self) -> bool:
         job = ACTIVE_JOBS.get(self.job_id)
@@ -250,6 +299,10 @@ class ProgressTracker:
             "updated_at": time.time(),
         }
         live_map[self.job_id] = entry
+        now_m = time.monotonic()
+        if not (is_done or (now_m - self._last_push) >= 1.5):
+            return
+        self._last_push = now_m
         disk = _load_disk_progress()
         disk[self.job_id] = entry
         _save_disk_progress(disk)

@@ -282,13 +282,13 @@ def _make_card_thumbnail(thumb_path: str, title: str, size_label: str) -> str | 
         draw.ellipse([cx - 24, cy - 24, cx + 24, cy + 24], fill=(35, 165, 195))
         draw.polygon([(cx - 8, cy - 11), (cx - 8, cy + 11), (cx + 12, cy)], fill=(255, 255, 255))
 
-        clean_title = (title or "Video").strip()
+        clean_title = (title or "Video").strip().encode("latin-1", "replace").decode("latin-1")
         if len(clean_title) > 34:
             clean_title = clean_title[:31] + "..."
 
         draw.text((16, 104), clean_title, fill=(245, 248, 255))
         if size_label:
-            draw.text((16, 132), f"📦 {size_label}", fill=(255, 185, 90))
+            draw.text((16, 132), f"Size: {size_label}".encode("latin-1", "replace").decode("latin-1"), fill=(255, 185, 90))
 
         img.save(thumb_path, format="JPEG", quality=85)
         if os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 0:
@@ -420,6 +420,81 @@ async def _download_remote_thumb(thumb_url: str, dest_path: str) -> str | None:
     except Exception:
         pass
     return None
+
+
+# ---------------------------------------------------------------------------
+# Remote (source URL) probing / frame grabbing.
+# Raw byte-range chunks of a video (parts 2..N, and often part 1 when the moov atom is at the
+# end of the file) are NOT decodable on their own, so a frame can't be taken from the chunk.
+# Instead we read the frame (and the duration/size) straight from the source URL with OpenCV.
+# ---------------------------------------------------------------------------
+def _set_remote_capture_opts(headers: dict[str, str]) -> None:
+    ua = (headers.get("User-Agent") or "Mozilla/5.0 (X11) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+    ua = ua.replace(";", "").replace("|", "")
+    ref = (headers.get("Referer") or "").replace("|", "")
+    opts = [f"user_agent;{ua}", "rw_timeout;20000000"]
+    if ref:
+        opts.append(f"headers;Referer: {ref}\r\n")
+    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "|".join(opts)
+
+
+def _probe_remote_video_meta(url: str, headers: dict[str, str]) -> tuple[int, int, int]:
+    """(duration_sec, width, height) of the whole source video, read over HTTP. (0,0,0) on failure."""
+    try:
+        import cv2
+        _set_remote_capture_opts(headers)
+        cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+        if not cap.isOpened():
+            return 0, 0, 0
+        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        frames = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+        cap.release()
+        dur = int(frames / fps) if (fps > 0 and frames > 0) else 0
+        return max(dur, 0), max(w, 0), max(h, 0)
+    except Exception:
+        return 0, 0, 0
+
+
+def _extract_remote_frame(url: str, headers: dict[str, str], at_sec: float, thumb_path: str) -> bool:
+    """Grabs a real (non-black) frame near `at_sec` from the source URL and writes a <=195KB JPEG."""
+    try:
+        import cv2
+        _set_remote_capture_opts(headers)
+        cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+        if not cap.isOpened():
+            return False
+        best, best_luma = None, -1.0
+        for off in (3.0, 12.0, 30.0):
+            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, (at_sec + off)) * 1000.0)
+            ok, frame = cap.read()
+            if not ok or frame is None or getattr(frame, "size", 0) == 0:
+                continue
+            try:
+                luma = float(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).mean())
+            except Exception:
+                luma = 50.0
+            if luma > best_luma:
+                best, best_luma = frame, luma
+            if luma >= 22.0:
+                break
+        cap.release()
+        if best is None:
+            return False
+        fh, fw = best.shape[:2]
+        scale = min(320.0 / fw, 320.0 / fh, 1.0)
+        if scale < 1.0:
+            best = cv2.resize(best, (max(16, int(fw * scale)), max(16, int(fh * scale))), interpolation=cv2.INTER_AREA)
+        for q in (85, 70, 55, 40):
+            ok_enc, buf = cv2.imencode(".jpg", best, [int(cv2.IMWRITE_JPEG_QUALITY), q])
+            if ok_enc and buf is not None and 0 < len(buf) <= 195 * 1024:
+                with open(thumb_path, "wb") as f:
+                    f.write(buf.tobytes())
+                return True
+    except Exception:
+        pass
+    return False
 
 
 def _format_video_caption(title: str, source_url: str = "", meta: dict | None = None) -> str:

@@ -1,6 +1,9 @@
 import asyncio
+import math
 import os
+import re
 import shutil
+import subprocess
 import tempfile
 import time
 import uuid
@@ -20,13 +23,197 @@ from .config_and_ui import (
     missing_vars,
     send_status_msg,
 )
-from .media_preview import AUDIO_EXTS, VIDEO_EXTS, _build_video_thumbnail, _friendly_title
+from .media_preview import (
+    AUDIO_EXTS,
+    VIDEO_EXTS,
+    _build_video_thumbnail,
+    _extract_remote_frame,
+    _friendly_title,
+    _probe_remote_video_meta,
+)
 from .space_scheduler import TASK_SCHEDULER
 from .telegram_uploader import send_document_smart
 from .yt_downloader import handle_youtube_url, is_youtube_url
 
 LARGE_FILE_THRESHOLD_BYTES = 200 * 1024 * 1024
 LARGE_CHUNK_BYTES = 200 * 1024 * 1024
+# Target size of each time-cut part. +faststart rewrites the file, so peak disk use is ~2x this value;
+# keep it <= ~100 MB when /tmp is only ~230 MB (Vercel).
+PART_BYTES = int(float(os.environ.get("PART_MB", "90")) * 1024 * 1024)
+SPLIT_EXTS = {".mp4", ".m4v", ".mov", ".mkv", ".webm"}
+
+
+class _SplitUnavailable(Exception):
+    """ffmpeg time-splitting is not possible -> fall back to raw byte ranges."""
+
+
+def _get_ffmpeg() -> str | None:
+    p = shutil.which("ffmpeg")
+    if p:
+        return p
+    try:
+        import imageio_ffmpeg
+        src = imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+    if os.access(src, os.X_OK):
+        return src
+    try:
+        os.chmod(src, 0o755)
+        if os.access(src, os.X_OK):
+            return src
+    except Exception:
+        pass
+    try:
+        dst = os.path.join(tempfile.gettempdir(), "ffmpeg_bin")
+        if not os.path.exists(dst):
+            shutil.copy2(src, dst)
+            os.chmod(dst, 0o755)
+        return dst
+    except Exception:
+        return None
+
+
+def _ff_input_args(headers: dict[str, str]) -> list[str]:
+    args = ["-user_agent", headers.get("User-Agent") or "Mozilla/5.0"]
+    ref = headers.get("Referer")
+    if ref:
+        args += ["-headers", f"Referer: {ref}\r\n"]
+    args += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+    return args
+
+
+async def _ff_probe_duration(ff: str, url: str, headers: dict[str, str]) -> float:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            ff, "-hide_banner", *_ff_input_args(headers), "-i", url,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        _, err = await asyncio.wait_for(proc.communicate(), timeout=40.0)
+        m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err.decode("utf-8", "ignore"))
+        if m:
+            return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    except Exception:
+        pass
+    return 0.0
+
+
+async def _run_time_split_download(
+    chat_id: int,
+    url: str,
+    total_bytes: int,
+    headers: dict[str, str],
+    tracker: ProgressTracker,
+    tmp_dir: str,
+    clean_stem: str,
+    ext: str,
+    prefix_tag: str,
+    webpage_url: str,
+    ff: str,
+) -> int:
+    """
+    Cuts the remote video BY TIME with `ffmpeg -c copy` straight from the URL (HTTP range requests),
+    so every part is a complete, independently playable file with its own header (moov) and
+    +faststart, instead of a raw byte slice that only the first part can play.
+    """
+    dur = await _ff_probe_duration(ff, url, headers)
+    if dur <= 0:
+        raise _SplitUnavailable("could not read duration")
+    total_parts = max(2, math.ceil(total_bytes / PART_BYTES))
+    seg = dur / total_parts
+    sent_parts = 0
+
+    for idx in range(1, total_parts + 1):
+        if tracker.is_cancelled():
+            raise JobCancelled()
+        part_path = os.path.join(tmp_dir, f"{clean_stem}.part{idx:02d}of{total_parts:02d}{ext}")
+        part_thumb_dir = os.path.join(tmp_dir, f"thumb_part_{idx:02d}")
+        start = seg * (idx - 1)
+        cmd = [
+            ff, "-hide_banner", "-loglevel", "error", "-nostdin",
+            *_ff_input_args(headers), "-ss", f"{start:.3f}", "-i", url,
+        ]
+        if idx < total_parts:
+            cmd += ["-t", f"{seg:.3f}"]
+        cmd += [
+            "-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy",
+            "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
+            "-progress", "pipe:1", "-nostats", "-y", part_path,
+        ]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            )
+            err_task = asyncio.create_task(proc.stderr.read())
+            t0 = time.monotonic()
+            try:
+                while True:
+                    try:
+                        line = await asyncio.wait_for(proc.stdout.readline(), timeout=20.0)
+                    except asyncio.TimeoutError:
+                        line = b"\n"
+                    if tracker.is_cancelled():
+                        raise JobCancelled()
+                    if not line:
+                        break
+                    txt = line.decode("utf-8", "ignore").strip()
+                    if txt.startswith("out_time_us=") or txt.startswith("out_time_ms="):
+                        try:
+                            part_sec = int(txt.split("=", 1)[1]) / 1_000_000.0
+                        except Exception:
+                            continue
+                        done_sec = min(dur, start + max(part_sec, 0.0))
+                        pct = done_sec / dur * 100.0
+                        est_done = int(total_bytes * (done_sec / dur))
+                        speed = est_done / max(time.monotonic() - t0, 0.05) if idx == 1 else 0.0
+                        await tracker.edit(
+                            tracker.render(f"⬇️ {prefix_tag}Cutting part {idx}/{total_parts}...".replace("  ", " "),
+                                           pct, speed, est_done, total_bytes),
+                            reply_markup=cancel_keyboard(tracker.job_id),
+                        )
+                rc = await proc.wait()
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+            err_txt = (await err_task).decode("utf-8", "ignore").strip()[-300:]
+            if rc != 0 or not os.path.exists(part_path) or os.path.getsize(part_path) < 1024:
+                if sent_parts == 0:
+                    raise _SplitUnavailable(err_txt or f"ffmpeg exit {rc}")
+                raise RuntimeError(f"ffmpeg failed on part {idx}/{total_parts}: {err_txt}")
+
+            fsize = os.path.getsize(part_path)
+            stage = "⬆️ Uploading Part (User Session)..." if fsize > BOT_API_LIMIT_BYTES else "⬆️ Uploading Part..."
+            await tracker.edit(
+                tracker.render(f"{stage} {prefix_tag}[{idx}/{total_parts}]".strip(), 0.0, 0.0, 0, fsize),
+                reply_markup=cancel_keyboard(tracker.job_id),
+                force=True,
+            )
+            os.makedirs(part_thumb_dir, exist_ok=True)
+            part_title = f"{clean_stem} (Part {idx}/{total_parts})"
+            thumb_path, p_dur, p_w, p_h = await asyncio.to_thread(
+                _build_video_thumbnail, part_path, part_thumb_dir, part_title, fmt_bytes(fsize)
+            )
+            await send_document_smart(
+                chat_id, part_path, tracker, tmp_dir=part_thumb_dir, source_url=url,
+                meta={
+                    "title": part_title,
+                    "webpage_url": webpage_url or url,
+                    "thumb": thumb_path,
+                    "width": p_w,
+                    "height": p_h,
+                    "duration": p_dur or int(seg),
+                    "supports_streaming": True,
+                },
+            )
+            sent_parts += 1
+        finally:
+            try:
+                if os.path.exists(part_path):
+                    os.remove(part_path)
+            except Exception:
+                pass
+            shutil.rmtree(part_thumb_dir, ignore_errors=True)
+    return sent_parts
 
 
 def _cleanup_stale_temp_dirs(keep_prefix: str = "") -> None:
@@ -140,8 +327,28 @@ async def _run_chunked_large_download(
     clean_stem = _friendly_title(base_name, url)
     prefix_tag = f"{item_prefix} " if item_prefix else ""
 
+    # Preferred: cut by TIME with ffmpeg so every part plays on its own.
+    ff_bin = _get_ffmpeg()
+    if ff_bin and ext.lower() in SPLIT_EXTS:
+        try:
+            return await _run_time_split_download(
+                chat_id, url, total_bytes, headers, tracker, tmp_dir,
+                clean_stem, ext, prefix_tag, webpage_url, ff_bin,
+            )
+        except _SplitUnavailable:
+            pass  # fall through to raw byte-range parts (only part 1 will be playable)
+
     overall_done = 0
     sent_parts = 0
+
+    # Whole-source duration/size (read over HTTP) so each part gets a real preview frame + duration.
+    src_dur = src_w = src_h = 0
+    try:
+        src_dur, src_w, src_h = await asyncio.wait_for(
+            asyncio.to_thread(_probe_remote_video_meta, url, headers), timeout=45.0
+        )
+    except Exception:
+        pass
 
     for idx, (r_start, r_end) in enumerate(ranges, start=1):
         if tracker.is_cancelled():
@@ -178,9 +385,29 @@ async def _run_chunked_large_download(
             )
             os.makedirs(part_thumb_dir, exist_ok=True)
             part_title = f"{clean_stem} (Part {idx}/{total_parts})"
-            thumb_path, vid_w, vid_h, vid_dur = await asyncio.to_thread(
-                _build_video_thumbnail, part_path, part_thumb_dir, part_title, fmt_bytes(fsize)
-            )
+            thumb_path = None
+            vid_w, vid_h = src_w, src_h
+            vid_dur = int(src_dur * (r_end - r_start + 1) / total_bytes) if src_dur > 0 else 0
+            if src_dur > 0:
+                try:
+                    start_sec = src_dur * (r_start / total_bytes)
+                    remote_thumb = os.path.join(part_thumb_dir, "thumb.jpg")
+                    got = await asyncio.wait_for(
+                        asyncio.to_thread(_extract_remote_frame, url, headers, start_sec, remote_thumb),
+                        timeout=60.0,
+                    )
+                    if got and os.path.exists(remote_thumb):
+                        thumb_path = remote_thumb
+                except Exception:
+                    thumb_path = None
+            if not thumb_path:
+                # Fallback: try the chunk itself, else a generated card (always produces a JPEG).
+                thumb_path, b_dur, b_w, b_h = await asyncio.to_thread(
+                    _build_video_thumbnail, part_path, part_thumb_dir, part_title, fmt_bytes(fsize)
+                )
+                vid_dur = vid_dur or b_dur
+                vid_w = vid_w or b_w
+                vid_h = vid_h or b_h
             part_meta = {
                 "title": part_title,
                 "webpage_url": webpage_url or url,
