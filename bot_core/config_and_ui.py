@@ -41,6 +41,7 @@ ACTIVE_JOBS: dict[str, dict[str, object]] = {}
 LIVE_PROGRESS: dict[str, dict[str, object]] = {}
 SEEN_UPDATES: dict[int, float] = {}
 _SHARED_HTTP: httpx.AsyncClient | None = None
+_SHARED_HTTP_LOOP = None
 
 
 class JobCancelled(Exception):
@@ -48,8 +49,16 @@ class JobCancelled(Exception):
 
 
 async def get_http_client() -> httpx.AsyncClient:
-    global _SHARED_HTTP
+    global _SHARED_HTTP, _SHARED_HTTP_LOOP
+    try:
+        cur_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        cur_loop = None
+    # A client created on an older/closed event loop fails with "Event loop is closed" -> make a fresh one.
+    if _SHARED_HTTP is not None and cur_loop is not _SHARED_HTTP_LOOP:
+        _SHARED_HTTP = None
     if _SHARED_HTTP is None or _SHARED_HTTP.is_closed:
+        _SHARED_HTTP_LOOP = cur_loop
         _SHARED_HTTP = httpx.AsyncClient(
             timeout=httpx.Timeout(240.0, connect=20.0),
             limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
@@ -381,16 +390,40 @@ class UploadFileReader:
         self._f.close()
 
 
+def _tg_post_sync(method: str, payload: dict) -> dict:
+    """Plain stdlib Telegram call (no httpx/anyio) - last-resort path so the bot can always reply."""
+    import json as _json
+    import urllib.request
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
+        data=_json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return _json.loads(r.read().decode("utf-8"))
+
+
 async def send_status_msg(chat_id: int, text: str, reply_markup: dict | None = None) -> int:
     if not BOT_TOKEN:
         return 0
     payload: dict = {"chat_id": chat_id, "text": text}
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup
-    client = await get_http_client()
-    res = await client.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage", json=payload, timeout=15.0)
-    data = res.json()
-    return int(((data.get("result") or {}).get("message_id")) or 0)
+    data: dict | None = None
+    try:
+        client = await get_http_client()
+        res = await client.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage", json=payload, timeout=15.0)
+        data = res.json()
+    except Exception as exc:
+        print(f"[SHADOW_DBG] sendMessage via httpx failed: {type(exc).__name__}: {exc} -> retrying with urllib", flush=True)
+        try:
+            data = await asyncio.to_thread(_tg_post_sync, "sendMessage", payload)
+        except Exception as exc2:
+            print(f"[SHADOW_DBG] sendMessage via urllib failed: {type(exc2).__name__}: {exc2}", flush=True)
+            return 0
+    if not (data or {}).get("ok", True):
+        print(f"[SHADOW_DBG] Telegram rejected sendMessage: {str(data)[:300]}", flush=True)
+    return int(((data or {}).get("result") or {}).get("message_id") or 0)
 
 
 async def answer_callback(callback_query_id: str, text: str) -> None:
