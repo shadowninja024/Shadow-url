@@ -11,8 +11,8 @@ from .config_and_ui import ACTIVE_JOBS, fmt_bytes, send_status_msg
 
 LARGE_TASK_THRESHOLD_BYTES = 200 * 1024 * 1024
 SMALL_TASK_ASSUMED_BYTES = 25 * 1024 * 1024
-SAFETY_HEADROOM_BYTES = 128 * 1024 * 1024
-MAX_SMALL_PARALLEL_TASKS = 4
+SAFETY_HEADROOM_BYTES = int((os.environ.get("TMP_SAFETY_HEADROOM_MB") or "16").strip() or "16") * 1024 * 1024
+MAX_SMALL_PARALLEL_TASKS = int((os.environ.get("MAX_PARALLEL_TASKS") or "2").strip() or "2")
 
 
 @dataclass(order=True)
@@ -78,7 +78,9 @@ class SpaceAwareTaskScheduler:
         if not is_large and active_count >= MAX_SMALL_PARALLEL_TASKS:
             return False, "max parallel download slots are busy"
 
-        needed_total = self.reserved_bytes() + req_bytes + SAFETY_HEADROOM_BYTES
+        # Use a lightweight headroom (default 16 MB) instead of a 128 MB reserve so warm
+        # Vercel /tmp partitions (~66 MB free) can still run downloads instead of getting stuck.
+        needed_total = req_bytes + SAFETY_HEADROOM_BYTES
         if free_bytes < needed_total:
             return (
                 False,
