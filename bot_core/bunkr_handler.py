@@ -27,6 +27,15 @@ from .space_scheduler import TASK_SCHEDULER
 from .downloaders import LARGE_FILE_THRESHOLD_BYTES, _cleanup_stale_temp_dirs, _probe_remote_file, _run_chunked_large_download
 from .telegram_uploader import send_document_smart
 
+BUNKR_ERRORS: list[str] = []
+
+
+def _note_err(where: str, exc: Exception) -> None:
+    msg = f"{where}: {type(exc).__name__}: {str(exc)[:120]}"
+    BUNKR_ERRORS.append(msg)
+    print(f"[SHADOW_DBG] bunkr {msg}", flush=True)
+
+
 BUNKR_SIGN_API = "https://glb-apisign.cdn.cr/sign"
 BUNKR_DOWNLOAD_API = "https://dl.bunkr.cr/api/_001_v2"
 BUNKR_DOWNLOAD_REFERER = "https://dl.bunkrr.cr/"
@@ -130,7 +139,8 @@ async def _request_json(
             resp.raise_for_status()
             data = resp.json()
             return data if isinstance(data, dict) else None
-        except Exception:
+        except Exception as exc:
+            _note_err(f"api {api_url.split('/')[2]}", exc)
             if attempt < retries:
                 await asyncio.sleep(base_delay * (2 ** (attempt - 1)))
     return None
@@ -211,7 +221,8 @@ async def fetch_bunkr_soup(
                 continue
             resp.raise_for_status()
             return BeautifulSoup(resp.content, "html.parser"), target
-        except Exception:
+        except Exception as exc:
+            _note_err(f"page {target.split('/')[2]}", exc)
             if attempt < 2:
                 await asyncio.sleep(1.5 * (attempt + 1))
     return None, target
@@ -307,12 +318,15 @@ async def handle_bunkr_url(chat_id: int, url: str) -> None:
     tmp_dir = tempfile.mkdtemp(prefix="shadow_bunkr_")
 
     try:
-        items = await resolve_bunkr_url(url)
+        BUNKR_ERRORS.clear()
+        items = await asyncio.wait_for(resolve_bunkr_url(url), timeout=90)
+        if not items:
+            print("[SHADOW_DBG] bunkr resolve empty; errors=" + " | ".join(BUNKR_ERRORS[-4:]), flush=True)
         if tracker.is_cancelled():
             raise JobCancelled()
         if not items:
             raise RuntimeError(
-                "Could not resolve a Bunkr download link (no jsCDN/file_id found or signing API returned empty)."
+                "Could not resolve a Bunkr download link. " + (" | ".join(BUNKR_ERRORS[-3:]) or "no jsCDN/file_id found on the page")
             )
 
         total_items = len(items)
