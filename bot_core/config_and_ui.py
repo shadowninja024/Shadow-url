@@ -131,24 +131,6 @@ def fmt_bytes(num: float) -> str:
     return f"{val:.1f} GB"
 
 
-def fmt_eta(seconds: float | None) -> str:
-    if seconds is None:
-        return "—"
-    try:
-        sec = int(max(0.0, float(seconds)))
-    except Exception:
-        return "—"
-    if sec <= 0:
-        return "0s"
-    if sec < 60:
-        return f"{sec}s"
-    mins, rem_s = divmod(sec, 60)
-    if mins < 60:
-        return f"{mins}m {rem_s:02d}s"
-    hrs, rem_m = divmod(mins, 60)
-    return f"{hrs}h {rem_m:02d}m"
-
-
 def make_bar(pct: float, length: int = 12) -> str:
     clamped = max(0.0, min(100.0, pct))
     filled = int(round((clamped / 100.0) * length))
@@ -359,13 +341,7 @@ class ProgressTracker:
         bar = make_bar(pct)
         size_part = f"{fmt_bytes(done_bytes)} / {fmt_bytes(total_bytes)}" if total_bytes > 0 else fmt_bytes(done_bytes)
         speed_part = f"{fmt_bytes(speed_bps)}/s" if speed_bps > 0 else "—"
-        if total_bytes > done_bytes > 0 and speed_bps > 0:
-            eta_str = fmt_eta((total_bytes - done_bytes) / speed_bps)
-        elif pct >= 100.0:
-            eta_str = "0s"
-        else:
-            eta_str = "—"
-        rendered = f"{stage}\n[{bar}] {pct:.1f}%\n📦 {size_part}  |  ⚡ {speed_part}  |  ⏳ ETA {eta_str}"
+        rendered = f"{stage}\n[{bar}] {pct:.1f}%\n📦 {size_part}  |  ⚡ {speed_part}"
         self._record_live(rendered, stage=stage, pct=pct, speed_bps=speed_bps, done_bytes=done_bytes, total_bytes=total_bytes)
         return rendered
 
