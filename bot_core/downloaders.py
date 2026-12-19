@@ -25,83 +25,30 @@ from .config_and_ui import (
 )
 from .media_preview import (
     AUDIO_EXTS,
+    PART_BYTES,
     VIDEO_EXTS,
     _build_video_thumbnail,
-    _extract_remote_frame,
     _friendly_title,
-    _probe_remote_video_meta,
+    get_ffmpeg,
 )
 from .space_scheduler import TASK_SCHEDULER
 from .telegram_uploader import send_document_smart
-from .yt_downloader import handle_youtube_url, is_youtube_url
+from .yt_downloader import handle_ytdlp_url
 
 LARGE_FILE_THRESHOLD_BYTES = 200 * 1024 * 1024
-LARGE_CHUNK_BYTES = 200 * 1024 * 1024
-# Target size of each time-cut part. +faststart rewrites the file, so peak disk use is ~2x this value;
-# keep it <= ~100 MB when /tmp is only ~230 MB (Vercel).
-PART_BYTES = int(float(os.environ.get("PART_MB", "90")) * 1024 * 1024)
+LARGE_CHUNK_BYTES = 200 * 1024 * 1024  # only used by the raw byte-range fallback (no ffmpeg)
 SPLIT_EXTS = {".mp4", ".m4v", ".mov", ".mkv", ".webm"}
+_NON_FILE_EXTS = {".html", ".htm", ".php", ".asp", ".aspx", ".jsp", ".cgi"}
 
 
 class _SplitUnavailable(Exception):
     """ffmpeg time-splitting is not possible -> fall back to raw byte ranges."""
 
 
-def _get_ffmpeg() -> str | None:
-    p = shutil.which("ffmpeg")
-    if p:
-        return p
-    try:
-        import imageio_ffmpeg
-        src = imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception:
-        return None
-    if os.access(src, os.X_OK):
-        return src
-    try:
-        os.chmod(src, 0o755)
-        if os.access(src, os.X_OK):
-            return src
-    except Exception:
-        pass
-
-    # The bundled binary is read-only/not executable (Vercel), so it would have to be COPIED into
-    # /tmp, which costs its whole size for the life of the instance. On a small /tmp that leaves no
-    # room for downloads, so only copy when plenty of space remains afterwards.
-    tmp_base = tempfile.gettempdir()
-    dst = os.path.join(tmp_base, "ffmpeg_bin")
-    try:
-        size = os.path.getsize(src)
-        free = shutil.disk_usage(tmp_base).free
-    except Exception:
-        return None
-    already = os.path.exists(dst)
-    min_after = int(float(os.environ.get("FFMPEG_MIN_FREE_AFTER_MB", "0") or "0") * 1024 * 1024)
-    need_after = max(min_after, 2 * PART_BYTES + 32 * 1024 * 1024)  # time-split peaks at ~2 parts
-    free_after = free if already else free - size
-    if free_after < need_after:
-        if already:  # give the space back to downloads
-            try:
-                os.remove(dst)
-            except Exception:
-                pass
-        print(f"[ffmpeg] not copied to /tmp (free after copy {free_after >> 20} MB < {need_after >> 20} MB): using byte-range split")
-        return None
-    try:
-        if already and os.access(dst, os.X_OK) and os.path.getsize(dst) == size:
-            return dst
-        part = dst + ".tmp"
-        shutil.copyfile(src, part)
-        os.chmod(part, 0o755)
-        os.replace(part, dst)
-        return dst
-    except Exception:
-        for junk in (dst + ".tmp", dst):  # never leave a half-copied binary behind
-            try:
-                os.remove(junk)
-            except Exception:
-                pass
-        return None
+def _is_direct_file_url(url: str) -> bool:
+    """URL path ends in a file extension (.mp4, .zip, ...). Everything else (Instagram, YouTube, TikTok, X, ...) goes to yt-dlp."""
+    ext = os.path.splitext(urlparse(url).path or "")[1].lower()
+    return bool(ext) and ext not in _NON_FILE_EXTS and len(ext) <= 6
 
 
 def _ff_input_args(headers: dict[str, str]) -> list[str]:
@@ -111,7 +58,6 @@ def _ff_input_args(headers: dict[str, str]) -> list[str]:
         args += ["-headers", f"Referer: {ref}\r\n"]
     args += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
     return args
-
 
 async def _ff_probe_duration(ff: str, url: str, headers: dict[str, str]) -> float:
     try:
@@ -126,7 +72,6 @@ async def _ff_probe_duration(ff: str, url: str, headers: dict[str, str]) -> floa
     except Exception:
         pass
     return 0.0
-
 
 async def _run_time_split_download(
     chat_id: int,
@@ -245,7 +190,6 @@ async def _run_time_split_download(
             shutil.rmtree(part_thumb_dir, ignore_errors=True)
     return sent_parts
 
-
 def _cleanup_stale_temp_dirs(keep_prefix: str = "") -> None:
     base_tmp = tempfile.gettempdir()
     try:
@@ -259,7 +203,6 @@ def _cleanup_stale_temp_dirs(keep_prefix: str = "") -> None:
                 shutil.rmtree(full, ignore_errors=True)
     except Exception:
         pass
-
 
 async def _probe_remote_file(url: str, headers: dict[str, str]) -> tuple[int, bool]:
     total_bytes = 0
@@ -290,7 +233,6 @@ async def _probe_remote_file(url: str, headers: dict[str, str]) -> tuple[int, bo
             pass
 
     return total_bytes, ("bytes" in accept_ranges)
-
 
 async def _download_byte_range(
     url: str,
@@ -329,7 +271,6 @@ async def _download_byte_range(
                     )
     return written
 
-
 async def _run_chunked_large_download(
     chat_id: int,
     url: str,
@@ -341,15 +282,7 @@ async def _run_chunked_large_download(
     item_prefix: str = "",
     webpage_url: str = "",
 ) -> int:
-    ranges: list[tuple[int, int]] = []
-    cursor = 0
-    while cursor < total_bytes:
-        end = min(cursor + LARGE_CHUNK_BYTES - 1, total_bytes - 1)
-        ranges.append((cursor, end))
-        cursor = end + 1
-
     TASK_SCHEDULER.mark_large_by_url(webpage_url or url, total_bytes)
-    total_parts = len(ranges)
     base_name = suggested_name or get_filename(url)
     _, ext = os.path.splitext(base_name)
     if not ext or ext.lower() not in VIDEO_EXTS | AUDIO_EXTS:
@@ -357,55 +290,51 @@ async def _run_chunked_large_download(
     clean_stem = _friendly_title(base_name, url)
     prefix_tag = f"{item_prefix} " if item_prefix else ""
 
-    # Preferred: cut by TIME with ffmpeg so every part plays on its own.
-    ff_bin = _get_ffmpeg()
+    # Preferred: cut by TIME with ffmpeg so EVERY part is a complete, streamable MP4 with its own thumbnail.
+    ff_bin = get_ffmpeg()
     if ff_bin and ext.lower() in SPLIT_EXTS:
         try:
             return await _run_time_split_download(
                 chat_id, url, total_bytes, headers, tracker, tmp_dir,
-                clean_stem, ext, prefix_tag, webpage_url, ff_bin,
+                clean_stem, ".mp4", prefix_tag, webpage_url, ff_bin,
             )
-        except _SplitUnavailable:
-            pass  # fall through to raw byte-range parts (only part 1 will be playable)
+        except _SplitUnavailable as exc:
+            print(f"[chunk] time-split unavailable, using raw parts: {exc}", flush=True)
 
-    overall_done = 0
-    sent_parts = 0
-
-    # Whole-source duration/size (read over HTTP) so each part gets a real preview frame + duration.
-    src_dur = src_w = src_h = 0
+    # Fallback (no ffmpeg / not enough /tmp / ffmpeg failed on part 1): raw byte slices.
+    # They are NOT playable videos on their own, so they are sent as plain files.
     try:
-        src_dur, src_w, src_h = await asyncio.wait_for(
-            asyncio.to_thread(_probe_remote_video_meta, url, headers), timeout=45.0
+        await send_status_msg(
+            chat_id,
+            "⚠️ ffmpeg is not available (or /tmp is too full), so this file is sent as raw parts "
+            "(join them in order: cat name.part* > name.mp4).",
         )
     except Exception:
         pass
+    ranges: list[tuple[int, int]] = []
+    cursor = 0
+    while cursor < total_bytes:
+        end = min(cursor + LARGE_CHUNK_BYTES - 1, total_bytes - 1)
+        ranges.append((cursor, end))
+        cursor = end + 1
+    total_parts = len(ranges)
+    overall_done = 0
+    sent_parts = 0
 
     for idx, (r_start, r_end) in enumerate(ranges, start=1):
         if tracker.is_cancelled():
             raise JobCancelled()
-
-        part_filename = f"{clean_stem}.part{idx:02d}of{total_parts:02d}{ext}"
-        part_path = os.path.join(tmp_dir, part_filename)
-        part_thumb_dir = os.path.join(tmp_dir, f"thumb_part_{idx:02d}")
+        part_path = os.path.join(tmp_dir, f"{clean_stem}.part{idx:02d}of{total_parts:02d}{ext}")
         try:
             written = await _download_byte_range(
-                url=url,
-                part_path=part_path,
-                start_byte=r_start,
-                end_byte=r_end,
-                total_file_bytes=total_bytes,
-                overall_done_before=overall_done,
-                part_idx=idx,
-                total_parts=total_parts,
-                headers=headers,
-                tracker=tracker,
+                url=url, part_path=part_path, start_byte=r_start, end_byte=r_end,
+                total_file_bytes=total_bytes, overall_done_before=overall_done,
+                part_idx=idx, total_parts=total_parts, headers=headers, tracker=tracker,
                 label_prefix=f"⬇️ {prefix_tag}".strip(),
             )
             overall_done += written
-
             if not os.path.exists(part_path) or os.path.getsize(part_path) == 0:
                 raise RuntimeError(f"Part {idx}/{total_parts} downloaded empty.")
-
             fsize = os.path.getsize(part_path)
             stage = "⬆️ Uploading Part (User Session)..." if fsize > BOT_API_LIMIT_BYTES else "⬆️ Uploading Part..."
             await tracker.edit(
@@ -413,47 +342,9 @@ async def _run_chunked_large_download(
                 reply_markup=cancel_keyboard(tracker.job_id),
                 force=True,
             )
-            os.makedirs(part_thumb_dir, exist_ok=True)
-            part_title = f"{clean_stem} (Part {idx}/{total_parts})"
-            thumb_path = None
-            vid_w, vid_h = src_w, src_h
-            vid_dur = int(src_dur * (r_end - r_start + 1) / total_bytes) if src_dur > 0 else 0
-            if src_dur > 0:
-                try:
-                    start_sec = src_dur * (r_start / total_bytes)
-                    remote_thumb = os.path.join(part_thumb_dir, "thumb.jpg")
-                    got = await asyncio.wait_for(
-                        asyncio.to_thread(_extract_remote_frame, url, headers, start_sec, remote_thumb),
-                        timeout=60.0,
-                    )
-                    if got and os.path.exists(remote_thumb):
-                        thumb_path = remote_thumb
-                except Exception:
-                    thumb_path = None
-            if not thumb_path:
-                # Fallback: try the chunk itself, else a generated card (always produces a JPEG).
-                thumb_path, b_dur, b_w, b_h = await asyncio.to_thread(
-                    _build_video_thumbnail, part_path, part_thumb_dir, part_title, fmt_bytes(fsize)
-                )
-                vid_dur = vid_dur or b_dur
-                vid_w = vid_w or b_w
-                vid_h = vid_h or b_h
-            part_meta = {
-                "title": part_title,
-                "webpage_url": webpage_url or url,
-                "thumb": thumb_path,
-                "width": vid_w,
-                "height": vid_h,
-                "duration": vid_dur,
-                "supports_streaming": True,
-            }
             await send_document_smart(
-                chat_id,
-                part_path,
-                tracker,
-                tmp_dir=part_thumb_dir,
-                source_url=url,
-                meta=part_meta,
+                chat_id, part_path, tracker, tmp_dir=tmp_dir, source_url=url,
+                meta={"title": f"{clean_stem}.part{idx:02d}of{total_parts:02d}", "webpage_url": webpage_url or url, "force_document": True},
             )
             sent_parts += 1
         finally:
@@ -462,38 +353,15 @@ async def _run_chunked_large_download(
                     os.remove(part_path)
             except Exception:
                 pass
-            shutil.rmtree(part_thumb_dir, ignore_errors=True)
-
     return sent_parts
 
-
 async def handle_large_direct_url(chat_id: int, url: str, total_bytes: int, headers: dict[str, str]) -> None:
-    path_ext = os.path.splitext(urlparse(url).path or "")[1].lower()
-    if path_ext and path_ext not in {".html", ".htm", ".php", ".asp", ".aspx"}:
-        parsed = urlparse(url)
-        origin = f"{parsed.scheme}://{parsed.netloc}/" if parsed.scheme and parsed.netloc else ""
-        probe_headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/131.0.0.0 Safari/537.36"
-            ),
-            "Accept": "*/*",
-            "Accept-Language": "en-US,en;q=0.9",
-        }
-        if origin:
-            probe_headers["Referer"] = origin
-        total_bytes, supports_ranges = await _probe_remote_file(url, probe_headers)
-        if total_bytes > LARGE_FILE_THRESHOLD_BYTES and supports_ranges:
-            await handle_large_direct_url(chat_id, url, total_bytes, probe_headers)
-            return
-
     job_id = uuid.uuid4().hex[:10]
     ACTIVE_JOBS[job_id] = {"cancelled": False, "chat_id": chat_id, "url": url}
     loop = asyncio.get_running_loop()
     msg_id = await send_status_msg(
         chat_id,
-        f"📦 Large file ({fmt_bytes(total_bytes)}) > 200 MB. Preparing 200 MB parts...",
+        f"📦 Large file ({fmt_bytes(total_bytes)}). Cutting into streamable ~{PART_BYTES >> 20} MB parts...",
         reply_markup=cancel_keyboard(job_id),
     )
     tracker = ProgressTracker(chat_id, msg_id, job_id, loop)
@@ -523,7 +391,6 @@ async def handle_large_direct_url(chat_id: int, url: str, total_bytes: int, head
     finally:
         ACTIVE_JOBS.pop(job_id, None)
         shutil.rmtree(tmp_dir, ignore_errors=True)
-
 
 async def download_direct(url: str, path: str, tracker: ProgressTracker) -> None:
     start = time.monotonic()
@@ -560,10 +427,10 @@ async def download_direct(url: str, path: str, tracker: ProgressTracker) -> None
                         reply_markup=cancel_keyboard(tracker.job_id),
                     )
 
-
 async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FORMAT) -> None:
-    if is_youtube_url(url):
-        await handle_youtube_url(chat_id, url)
+    # Every page-style link (YouTube, Instagram, TikTok, X/Twitter, Facebook, Reddit, Vimeo, ...) -> yt-dlp.
+    if not _is_direct_file_url(url):
+        await handle_ytdlp_url(chat_id, url)
         return
 
     missing = missing_vars()
@@ -574,6 +441,36 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
     if has_active_job_for_url(chat_id, url):
         await send_status_msg(chat_id, "⏳ Already processing this link.")
         return
+
+    # Direct file link: probe size first so big videos are cut into streamable parts instead of filling /tmp.
+    parsed = urlparse(url)
+    probe_headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "*/*",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    if parsed.scheme and parsed.netloc:
+        probe_headers["Referer"] = f"{parsed.scheme}://{parsed.netloc}/"
+    total_bytes, supports_ranges = await _probe_remote_file(url, probe_headers)
+    if total_bytes > LARGE_FILE_THRESHOLD_BYTES and supports_ranges and os.path.splitext(parsed.path)[1].lower() != ".zip":
+        await handle_large_direct_url(chat_id, url, total_bytes, probe_headers)
+        return
+    if total_bytes > 0:
+        try:
+            free = shutil.disk_usage(tempfile.gettempdir()).free
+        except Exception:
+            free = 0
+        if free and total_bytes > free - 16 * 1024 * 1024:
+            await send_status_msg(
+                chat_id,
+                f"❌ File is {fmt_bytes(total_bytes)} but only {fmt_bytes(free)} of /tmp is free"
+                + ("." if supports_ranges else " and the server does not support Range requests, so it cannot be split."),
+            )
+            return
 
     job_id = uuid.uuid4().hex[:10]
     ACTIVE_JOBS[job_id] = {"cancelled": False, "chat_id": chat_id, "url": url}
@@ -588,14 +485,9 @@ async def handle_url(chat_id: int, url: str, format_spec: str = ANY_AVAILABLE_FO
     meta: dict = {}
 
     try:
-        path_ext = os.path.splitext(urlparse(url).path or "")[1].lower()
-        if path_ext and path_ext not in {".html", ".htm", ".php", ".asp", ".aspx"}:
-            file_path = os.path.join(tmp_dir, get_filename(url))
-            await download_direct(url, file_path, tracker)
-            if not meta.get("title"):
-                meta["title"] = _friendly_title(file_path, url)
-        else:
-            raise RuntimeError("Direct stream/media URL required for non-YouTube link.")
+        file_path = os.path.join(tmp_dir, get_filename(url))
+        await download_direct(url, file_path, tracker)
+        meta["title"] = _friendly_title(file_path, url)
 
         if tracker.is_cancelled():
             raise JobCancelled()

@@ -1,11 +1,24 @@
+import asyncio
+import base64
 import os
+import re
 import shutil
+import subprocess
+import tempfile
 from urllib.parse import urlparse
 
 from .config_and_ui import UPLOAD_GROUP_ID, get_http_client
 
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts"}
 AUDIO_EXTS = {".mp3", ".m4a", ".ogg", ".opus", ".flac", ".wav", ".aac"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+
+MAX_THUMB_BYTES = 195 * 1024
+# Target size of each time-cut part. +faststart rewrites the file, so peak /tmp use is ~2x this value.
+PART_BYTES = int(float(os.environ.get("PART_MB", "90")) * 1024 * 1024)
+
+# 320x180 dark card with a play button (valid JPEG). Last-resort thumbnail if ffmpeg is unavailable.
+_FALLBACK_JPEG_B64 = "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nCC1b3NLVPEOo6tlbibbEf8AljH8qduvryM85rNooraMVFWRyTnKb5pO7CsPxZdpDpX2cjL3DAD2AIJP8h+NbE88VtA887hI0GWY9q4DWdUfVb1pcsIV4iRj90f4nr/+qsq01GNu524Cg6lVS6IoUUUVwH0YUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAVd0vVJ9KufNiO5G4kjJ4cf4+hqlRTTad0TKMZxcZLQ77T/EFhfiNRKIp2HMT8c5xgHoa1K8tqaG9urdCkFzNEpOSqSFRn8K6Y4h9UeVUyuLd4SsemVRvtZsNPJWeceYAT5ajc3TOOOnXviuDlv72aMxy3c8iHqryEg/hVeiWJ7IVPK1f35fcaWr63Pq0i7l8qFPuxA559Se5/wA+tZtFFczbk7s9WEI048sVZBRRRSLCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKAP/9k="
 
 
 def _media_kind(file_path: str) -> str:
@@ -36,467 +49,276 @@ def _friendly_title(file_path: str, url: str = "") -> str:
     return base.replace("_", " ").strip()[:120] or "video"
 
 
+# ---------------------------------------------------------------------------
+# ffmpeg location. The ONLY media tool used now (OpenCV / Pillow / numpy were removed: ~200 MB of /tmp).
+# ---------------------------------------------------------------------------
+_FF_PATH: str | None = None
+
+
+def _locate_ffmpeg() -> str | None:
+    p = shutil.which("ffmpeg")
+    if p:
+        return p
+    try:
+        import imageio_ffmpeg
+        src = imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+    if os.access(src, os.X_OK):
+        return src
+    try:
+        os.chmod(src, 0o755)
+        if os.access(src, os.X_OK):
+            return src  # installed in a writable place -> run it in place, NO copy
+    except Exception:
+        pass
+
+    # Read-only install: the binary has to be copied into /tmp once.
+    base = tempfile.gettempdir()
+    dst = os.path.join(base, "ffmpeg_bin")
+    try:
+        size = os.path.getsize(src)
+        if os.path.isfile(dst) and os.access(dst, os.X_OK) and os.path.getsize(dst) == size:
+            return dst
+        need = size + 2 * PART_BYTES + 16 * 1024 * 1024
+        free = shutil.disk_usage(base).free
+        if free < need:
+            try:
+                from .space_scheduler import purge_tmp
+                purge_tmp(300.0)
+                free = shutil.disk_usage(base).free
+            except Exception:
+                pass
+        if free < need:
+            print(f"[ffmpeg] not enough /tmp to copy ffmpeg ({free >> 20} MB free < {need >> 20} MB)", flush=True)
+            return None
+        tmp = dst + ".tmp"
+        shutil.copyfile(src, tmp)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, dst)
+        return dst
+    except Exception as exc:
+        print(f"[ffmpeg] copy failed: {exc}", flush=True)
+        for junk in (dst + ".tmp",):
+            try:
+                os.remove(junk)
+            except Exception:
+                pass
+        return None
+
+
+def get_ffmpeg() -> str | None:
+    global _FF_PATH
+    if _FF_PATH and os.path.isfile(_FF_PATH) and os.access(_FF_PATH, os.X_OK):
+        return _FF_PATH
+    _FF_PATH = _locate_ffmpeg()
+    return _FF_PATH
+
+
+def has_ffmpeg() -> bool:
+    return get_ffmpeg() is not None
+
+
+def _run_ff(args: list[str], timeout: float = 30.0) -> tuple[int, str]:
+    ff = get_ffmpeg()
+    if not ff:
+        return 127, ""
+    try:
+        res = subprocess.run(
+            [ff, "-hide_banner", "-nostdin", *args],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=timeout,
+        )
+        return res.returncode, res.stderr.decode("utf-8", "ignore")
+    except Exception as exc:
+        return 1, str(exc)
+
+
+# ---------------------------------------------------------------------------
+# Probing / thumbnails
+# ---------------------------------------------------------------------------
 def _probe_video_meta(file_path: str) -> tuple[int, int, int]:
-    """Returns (duration_sec, width, height) using ffprobe or OpenCV (cv2) if available."""
-    ffprobe_bin = shutil.which("ffprobe")
-    if ffprobe_bin:
+    """Returns (duration_sec, width, height) by parsing `ffmpeg -i` output. (0,0,0) on failure."""
+    _rc, err = _run_ff(["-i", file_path], timeout=20.0)
+    dur = 0
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err)
+    if m:
+        dur = int(int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)))
+    w = h = 0
+    vm = re.search(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})", err)
+    if vm:
+        w, h = int(vm.group(1)), int(vm.group(2))
+        rot = re.search(r"rotation of (-?\d+(?:\.\d+)?) degrees", err)
+        if rot and int(abs(float(rot.group(1)))) % 180 == 90:
+            w, h = h, w
+    return max(dur, 0), max(w, 0), max(h, 0)
+
+
+def _capture_manual_frame(file_path: str, thumb_path: str, probe_dur: int = 0) -> bool:
+    """Grabs one representative frame (ffmpeg `thumbnail` filter skips black/blank frames) as a <=320px JPEG."""
+    for seek in ("1", "0"):
         try:
-            import subprocess, json
-            res = subprocess.run(
-                [
-                    ffprobe_bin,
-                    "-v", "quiet",
-                    "-print_format", "json",
-                    "-show_format",
-                    "-show_streams",
-                    file_path,
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=15,
-            )
-            if res.returncode == 0 and res.stdout:
-                data = json.loads(res.stdout)
-                dur = int(float(((data.get("format") or {}).get("duration")) or 0))
-                w = 0
-                h = 0
-                for st in (data.get("streams") or []):
-                    if st.get("codec_type") == "video":
-                        w = int(st.get("width") or 0)
-                        h = int(st.get("height") or 0)
-                        if dur <= 0 and st.get("duration"):
-                            dur = int(float(st["duration"]))
-                        break
-                if dur > 0 or w > 0 or h > 0:
-                    return max(dur, 0), max(w, 0), max(h, 0)
+            if os.path.exists(thumb_path):
+                os.remove(thumb_path)
         except Exception:
             pass
-
-    try:
-        import cv2
-        cap = cv2.VideoCapture(file_path)
-        if cap.isOpened():
-            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
-            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-            fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-            frames = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
-            dur = int(frames / fps) if (fps > 0 and frames > 0) else 0
-            cap.release()
-            return max(dur, 0), max(w, 0), max(h, 0)
-    except Exception:
-        pass
-
-    return 0, 0, 0
-
-
-def _extract_frame_via_opencv(file_path: str, thumb_path: str, probe_dur: int) -> bool:
-    """Extracts a non-black video frame using OpenCV (cv2) without requiring ffmpeg CLI."""
-    try:
-        import cv2
-        cap = cv2.VideoCapture(file_path)
-        if not cap.isOpened():
-            return False
-
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
-        if fps <= 1.0 or fps > 120.0:
-            fps = 24.0
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        est_sec = probe_dur if probe_dur > 0 else (int(total_frames / fps) if total_frames > 0 else 10)
-
-        target_secs = [1, 3, 5]
-        if est_sec > 10:
-            target_secs.append(max(2, est_sec // 5))
-
-        best_frame = None
-        best_luma = -1.0
-
-        for sec in target_secs:
-            frame_idx = int(sec * fps)
-            if total_frames > 0 and frame_idx >= total_frames:
-                frame_idx = max(0, total_frames // 2)
-            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-            ok, frame = cap.read()
-            if not ok or frame is None or getattr(frame, "size", 0) == 0:
-                continue
-
-            # Compute brightness / contrast so we skip near-black frames if possible
-            try:
-                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                mean_luma = float(gray.mean())
-            except Exception:
-                mean_luma = 50.0
-
-            if mean_luma > best_luma:
-                best_luma = mean_luma
-                best_frame = frame
-
-            if mean_luma >= 22.0:
-                break
-
-        cap.release()
-
-        if best_frame is None:
-            return False
-
-        # Resize within 320x320 keeping aspect ratio
-        fh, fw = best_frame.shape[:2]
-        if fw > 0 and fh > 0:
-            scale = min(320.0 / fw, 320.0 / fh, 1.0)
-            nw = max(16, int(round(fw * scale)))
-            nh = max(16, int(round(fh * scale)))
-            if (nw, nh) != (fw, fh):
-                best_frame = cv2.resize(best_frame, (nw, nh), interpolation=cv2.INTER_AREA)
-
-        # Save JPEG under ~195 KB
-        for q in (85, 70, 55, 40):
-            ok_enc, buf = cv2.imencode(".jpg", best_frame, [int(cv2.IMWRITE_JPEG_QUALITY), q])
-            if ok_enc and buf is not None:
-                raw_bytes = buf.tobytes()
-                if 0 < len(raw_bytes) <= 195 * 1024:
-                    with open(thumb_path, "wb") as f:
-                        f.write(raw_bytes)
-                    return True
-    except Exception:
-        pass
+        rc, _ = _run_ff([
+            "-loglevel", "error", "-ss", seek, "-i", file_path,
+            "-vf", "thumbnail=48,scale=320:320:force_original_aspect_ratio=decrease",
+            "-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "5", "-y", thumb_path,
+        ], timeout=30.0)
+        if rc == 0 and os.path.exists(thumb_path) and 0 < os.path.getsize(thumb_path) <= MAX_THUMB_BYTES:
+            return True
     return False
 
 
-def _write_basic_jpeg(path: str, width: int = 160, height: int = 90) -> str | None:
-    """Writes a valid baseline JPEG without external dependencies."""
-    import struct as _struct
-
+def _make_card_thumbnail(thumb_path: str, title: str = "", size_label: str = "") -> str | None:
+    """Placeholder 320x180 JPEG (only used when no real frame can be read)."""
     try:
-        def marker(code: int, payload: bytes) -> bytes:
-            return b"\xff" + bytes([code]) + _struct.pack(">H", len(payload) + 2) + payload
-
-        w = max(16, ((width + 15) // 16) * 16)
-        h = max(16, ((height + 15) // 16) * 16)
-
-        qt = bytes([16] * 64)
-        soi = b"\xff\xd8"
-        app0 = marker(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
-        dqt0 = marker(0xDB, b"\x00" + qt)
-        dqt1 = marker(0xDB, b"\x01" + qt)
-        sof0 = marker(
-            0xC0,
-            b"\x08"
-            + _struct.pack(">HH", h, w)
-            + b"\x03"
-            + b"\x01\x22\x00"
-            + b"\x02\x11\x01"
-            + b"\x03\x11\x01",
-        )
-
-        dc_luma_bits = bytes([0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0])
-        dc_luma_vals = bytes(range(12))
-        dc_chroma_bits = bytes([0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0])
-        dc_chroma_vals = bytes(range(12))
-        ac_luma_bits = bytes([0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7D])
-        ac_luma_vals = bytes([
-            0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07,
-            0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xA1, 0x08, 0x23, 0x42, 0xB1, 0xC1, 0x15, 0x52, 0xD1, 0xF0,
-            0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0A, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x25, 0x26, 0x27, 0x28,
-            0x29, 0x2A, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
-            0x4A, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
-            0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
-            0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7,
-            0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2, 0xC3, 0xC4, 0xC5,
-            0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xE1, 0xE2,
-            0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8,
-            0xF9, 0xFA,
-        ])
-        ac_chroma_bits = ac_luma_bits
-        ac_chroma_vals = ac_luma_vals
-
-        dht = (
-            marker(0xC4, b"\x00" + dc_luma_bits + dc_luma_vals)
-            + marker(0xC4, b"\x01" + dc_chroma_bits + dc_chroma_vals)
-            + marker(0xC4, b"\x10" + ac_luma_bits + ac_luma_vals)
-            + marker(0xC4, b"\x11" + ac_chroma_bits + ac_chroma_vals)
-        )
-        sos = marker(0xDA, b"\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00")
-
-        bit_acc = 0
-        bit_cnt = 0
-        out_bytes = bytearray()
-
-        def push_bits(val: int, nbits: int) -> None:
-            nonlocal bit_acc, bit_cnt
-            for i in range(nbits - 1, -1, -1):
-                bit_acc = (bit_acc << 1) | ((val >> i) & 1)
-                bit_cnt += 1
-                if bit_cnt == 8:
-                    out_bytes.append(bit_acc)
-                    if bit_acc == 0xFF:
-                        out_bytes.append(0x00)
-                    bit_acc = 0
-                    bit_cnt = 0
-
-        mcu_cols = w // 16
-        mcu_rows = h // 16
-        for _ in range(mcu_rows * mcu_cols):
-            for _ in range(4):
-                push_bits(0b00, 2)
-                push_bits(0b1010, 4)
-            for _ in range(2):
-                push_bits(0b00, 2)
-                push_bits(0b1010, 4)
-
-        if bit_cnt > 0:
-            bit_acc = (bit_acc << (8 - bit_cnt)) | ((1 << (8 - bit_cnt)) - 1)
-            out_bytes.append(bit_acc)
-            if bit_acc == 0xFF:
-                out_bytes.append(0x00)
-
-        eoi = b"\xff\xd9"
-        with open(path, "wb") as f:
-            f.write(soi + app0 + dqt0 + dqt1 + sof0 + dht + sos + bytes(out_bytes) + eoi)
-
-        if os.path.exists(path) and os.path.getsize(path) > 0:
-            return path
+        os.makedirs(os.path.dirname(thumb_path) or ".", exist_ok=True)
+        with open(thumb_path, "wb") as f:
+            f.write(base64.b64decode(_FALLBACK_JPEG_B64))
+        if os.path.getsize(thumb_path) > 0:
+            return thumb_path
     except Exception:
         pass
     return None
 
 
-def _make_card_thumbnail(thumb_path: str, title: str, size_label: str) -> str | None:
-    """Generates a 320x180 JPEG preview card so Telegram always shows a thumbnail."""
-    try:
-        from PIL import Image, ImageDraw
-
-        w, h = 320, 180
-        img = Image.new("RGB", (w, h), (22, 27, 46))
-        draw = ImageDraw.Draw(img)
-
-        # Teal-and-warm accent stripes
-        for x in range(w):
-            t = x / max(w - 1, 1)
-            r = int(20 + t * 210)
-            g = int(140 - t * 65)
-            b = int(175 - t * 115)
-            draw.line([(x, 0), (x, 6)], fill=(r, g, b))
-
-        # Play triangle badge in center-top
-        cx, cy = w // 2, 66
-        draw.ellipse([cx - 24, cy - 24, cx + 24, cy + 24], fill=(35, 165, 195))
-        draw.polygon([(cx - 8, cy - 11), (cx - 8, cy + 11), (cx + 12, cy)], fill=(255, 255, 255))
-
-        clean_title = (title or "Video").strip().encode("latin-1", "replace").decode("latin-1")
-        if len(clean_title) > 34:
-            clean_title = clean_title[:31] + "..."
-
-        draw.text((16, 104), clean_title, fill=(245, 248, 255))
-        if size_label:
-            draw.text((16, 132), f"Size: {size_label}".encode("latin-1", "replace").decode("latin-1"), fill=(255, 185, 90))
-
-        img.save(thumb_path, format="JPEG", quality=85)
-        if os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 0:
-            return thumb_path
-    except Exception:
-        pass
-    return _write_basic_jpeg(thumb_path)
-
-
-def _capture_manual_frame(file_path: str, thumb_path: str, probe_dur: int) -> bool:
-    """Manually captures a video frame via ffmpeg or OpenCV across multiple timestamps/frames."""
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if ffmpeg_bin:
-        import subprocess
-        for seek in ("00:00:01", "00:00:03", "00:00:05", "00:00:10", "00:00:00"):
-            for args in (
-                [
-                    ffmpeg_bin, "-y", "-ss", seek, "-i", file_path,
-                    "-frames:v", "1", "-vf", "scale=320:-2:force_original_aspect_ratio=decrease",
-                    "-q:v", "5", thumb_path,
-                ],
-                [
-                    ffmpeg_bin, "-y", "-i", file_path, "-ss", seek,
-                    "-frames:v", "1", "-vf", "scale=320:-2:force_original_aspect_ratio=decrease",
-                    "-q:v", "5", thumb_path,
-                ],
-            ):
-                try:
-                    res = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
-                    if res.returncode == 0 and os.path.exists(thumb_path) and 0 < os.path.getsize(thumb_path) <= 195 * 1024:
-                        return True
-                except Exception:
-                    pass
-
-    if _extract_frame_via_opencv(file_path, thumb_path, probe_dur):
-        return True
-
-    try:
-        import cv2
-        cap = cv2.VideoCapture(file_path)
-        if cap.isOpened():
-            for idx in (0, 15, 30, 60, 120, 240):
-                cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-                ok, frame = cap.read()
-                if ok and frame is not None and getattr(frame, "size", 0) > 0:
-                    fh, fw = frame.shape[:2]
-                    if fw > 0 and fh > 0:
-                        scale = min(320.0 / fw, 320.0 / fh, 1.0)
-                        nw = max(16, int(round(fw * scale)))
-                        nh = max(16, int(round(fh * scale)))
-                        if (nw, nh) != (fw, fh):
-                            frame = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
-                    ok_enc, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
-                    if ok_enc and buf is not None and 0 < len(buf.tobytes()) <= 195 * 1024:
-                        with open(thumb_path, "wb") as f:
-                            f.write(buf.tobytes())
-                        cap.release()
-                        return True
-            cap.release()
-    except Exception:
-        pass
-    return False
-
-
 def _build_video_thumbnail(file_path: str, tmp_dir: str, title: str = "", size_label: str = "") -> tuple[str | None, int, int, int]:
-    """
-    Manually captures a video frame via ffmpeg/OpenCV and always falls back to
-    a generated JPEG preview card so every video or chunk has a thumbnail.
-    """
+    """Returns (thumb_path, duration, width, height). Always returns a thumbnail file."""
     os.makedirs(tmp_dir, exist_ok=True)
     duration, width, height = _probe_video_meta(file_path)
     thumb_path = os.path.join(tmp_dir, "thumb.jpg")
-
     if _capture_manual_frame(file_path, thumb_path, duration):
         return thumb_path, duration, width, height
-
     generated = _make_card_thumbnail(thumb_path, title, size_label)
-    if not generated:
-        generated = _write_basic_jpeg(thumb_path, 320, 180)
-    if width <= 0:
-        width = 1280
-    if height <= 0:
-        height = 720
-    if duration <= 0:
-        duration = 1
-    return generated, duration, width, height
+    return generated, duration or 1, width or 1280, height or 720
+
+
+def _convert_thumb_sync(raw_path: str, dest_path: str) -> bool:
+    rc, _ = _run_ff([
+        "-loglevel", "error", "-i", raw_path,
+        "-vf", "scale=320:320:force_original_aspect_ratio=decrease",
+        "-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "5", "-y", dest_path,
+    ], timeout=20.0)
+    return rc == 0 and os.path.exists(dest_path) and 0 < os.path.getsize(dest_path) <= MAX_THUMB_BYTES
 
 
 async def _download_remote_thumb(thumb_url: str, dest_path: str) -> str | None:
+    """Downloads a site thumbnail (jpg/png/webp) and converts it to a Telegram-valid JPEG (<=320px, <200KB)."""
     if not thumb_url or not (thumb_url.startswith("http://") or thumb_url.startswith("https://")):
         return None
+    raw_path = dest_path + ".raw"
     try:
+        os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
         client = await get_http_client()
         res = await client.get(thumb_url, follow_redirects=True, timeout=20.0)
         res.raise_for_status()
         content = res.content or b""
         if len(content) < 64:
             return None
-        raw_path = dest_path + ".raw"
         with open(raw_path, "wb") as f:
             f.write(content)
-        # Telegram requires thumbnails to be JPEG under 200 KB and <= 320x320.
-        # Only return a file if it is genuinely converted to JPEG via PIL or starts with JPEG SOI (0xFFD8).
-        converted = False
-        try:
-            from PIL import Image
-            with Image.open(raw_path) as im:
-                rgb = im.convert("RGB")
-                rgb.thumbnail((320, 320))
-                for q in (85, 70, 55, 40):
-                    rgb.save(dest_path, format="JPEG", quality=q, optimize=True)
-                    if os.path.exists(dest_path) and 0 < os.path.getsize(dest_path) <= 195 * 1024:
-                        converted = True
-                        break
-        except Exception:
-            converted = False
-        finally:
-            try:
-                if os.path.exists(raw_path):
-                    os.remove(raw_path)
-            except Exception:
-                pass
-        if converted and os.path.exists(dest_path):
+        if await asyncio.to_thread(_convert_thumb_sync, raw_path, dest_path):
             return dest_path
-        if content[:2] == b"\xff\xd8" and len(content) <= 195 * 1024:
+        if content[:2] == b"\xff\xd8" and len(content) <= MAX_THUMB_BYTES:
             with open(dest_path, "wb") as f:
                 f.write(content)
             return dest_path
     except Exception:
         pass
+    finally:
+        try:
+            if os.path.exists(raw_path):
+                os.remove(raw_path)
+        except Exception:
+            pass
     return None
 
 
 # ---------------------------------------------------------------------------
-# Remote (source URL) probing / frame grabbing.
-# Raw byte-range chunks of a video (parts 2..N, and often part 1 when the moov atom is at the
-# end of the file) are NOT decodable on their own, so a frame can't be taken from the chunk.
-# Instead we read the frame (and the duration/size) straight from the source URL with OpenCV.
+# Streamable MP4 check / fix
 # ---------------------------------------------------------------------------
-def _set_remote_capture_opts(headers: dict[str, str]) -> None:
-    ua = (headers.get("User-Agent") or "Mozilla/5.0 (X11) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
-    ua = ua.replace(";", "").replace("|", "")
-    ref = (headers.get("Referer") or "").replace("|", "")
-    opts = [f"user_agent;{ua}", "rw_timeout;20000000"]
-    if ref:
-        opts.append(f"headers;Referer: {ref}\r\n")
-    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "|".join(opts)
-
-
-def _probe_remote_video_meta(url: str, headers: dict[str, str]) -> tuple[int, int, int]:
-    """(duration_sec, width, height) of the whole source video, read over HTTP. (0,0,0) on failure."""
+def _mp4_layout(path: str) -> str:
+    """'faststart' (ftyp..moov..mdat = streamable), 'tail' (moov after mdat) or 'invalid' (raw slice / not MP4)."""
     try:
-        import cv2
-        _set_remote_capture_opts(headers)
-        cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
-        if not cap.isOpened():
-            return 0, 0, 0
-        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
-        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-        frames = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
-        cap.release()
-        dur = int(frames / fps) if (fps > 0 and frames > 0) else 0
-        return max(dur, 0), max(w, 0), max(h, 0)
-    except Exception:
-        return 0, 0, 0
-
-
-def _extract_remote_frame(url: str, headers: dict[str, str], at_sec: float, thumb_path: str) -> bool:
-    """Grabs a real (non-black) frame near `at_sec` from the source URL and writes a <=195KB JPEG."""
-    try:
-        import cv2
-        _set_remote_capture_opts(headers)
-        cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
-        if not cap.isOpened():
-            return False
-        best, best_luma = None, -1.0
-        for off in (3.0, 12.0, 30.0):
-            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, (at_sec + off)) * 1000.0)
-            ok, frame = cap.read()
-            if not ok or frame is None or getattr(frame, "size", 0) == 0:
-                continue
-            try:
-                luma = float(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).mean())
-            except Exception:
-                luma = 50.0
-            if luma > best_luma:
-                best, best_luma = frame, luma
-            if luma >= 22.0:
-                break
-        cap.release()
-        if best is None:
-            return False
-        fh, fw = best.shape[:2]
-        scale = min(320.0 / fw, 320.0 / fh, 1.0)
-        if scale < 1.0:
-            best = cv2.resize(best, (max(16, int(fw * scale)), max(16, int(fh * scale))), interpolation=cv2.INTER_AREA)
-        for q in (85, 70, 55, 40):
-            ok_enc, buf = cv2.imencode(".jpg", best, [int(cv2.IMWRITE_JPEG_QUALITY), q])
-            if ok_enc and buf is not None and 0 < len(buf) <= 195 * 1024:
-                with open(thumb_path, "wb") as f:
-                    f.write(buf.tobytes())
-                return True
+        size = os.path.getsize(path)
+        seen_ftyp = False
+        pos = 0
+        with open(path, "rb") as f:
+            for _ in range(64):
+                f.seek(pos)
+                hdr = f.read(16)
+                if len(hdr) < 8:
+                    break
+                bsize = int.from_bytes(hdr[:4], "big")
+                btype = hdr[4:8]
+                if bsize == 1 and len(hdr) >= 16:
+                    bsize = int.from_bytes(hdr[8:16], "big")
+                elif bsize == 0:
+                    bsize = size - pos
+                if bsize < 8:
+                    return "invalid"
+                if btype == b"ftyp":
+                    seen_ftyp = True
+                elif btype == b"moov":
+                    return "faststart" if seen_ftyp else "invalid"
+                elif btype == b"mdat":
+                    return "tail" if seen_ftyp else "invalid"
+                pos += bsize
+                if pos >= size:
+                    break
     except Exception:
         pass
-    return False
+    return "invalid"
 
 
+def _can_stream_video(file_path: str) -> bool:
+    ext = os.path.splitext(file_path)[1].lower()
+    return ext in {".mp4", ".m4v", ".mov"} and _mp4_layout(file_path) == "faststart"
+
+
+def _prepare_streamable_video(file_path: str, tmp_dir: str) -> tuple[str, bool]:
+    """
+    Returns (path_to_send, is_streamable). Remuxes (stream copy, +faststart) when the header is at the end of the
+    file or the container is mkv/webm/avi. If that is impossible the file is sent as a DOCUMENT instead of a
+    broken "video" (this is what caused Telegram's "download and play with an external player" error).
+    """
+    if _can_stream_video(file_path):
+        return file_path, True
+    if not get_ffmpeg():
+        return file_path, False
+    try:
+        size = os.path.getsize(file_path)
+        base = tmp_dir or os.path.dirname(os.path.abspath(file_path)) or tempfile.gettempdir()
+        if shutil.disk_usage(base).free < size + 24 * 1024 * 1024:
+            return file_path, False
+        out_dir = os.path.join(base, "remux")
+        os.makedirs(out_dir, exist_ok=True)
+        out = os.path.join(out_dir, os.path.splitext(os.path.basename(file_path))[0] + ".mp4")
+        rc, _ = _run_ff([
+            "-loglevel", "error", "-i", file_path, "-map", "0:v:0?", "-map", "0:a:0?",
+            "-c", "copy", "-movflags", "+faststart", "-y", out,
+        ], timeout=240.0)
+        if rc == 0 and os.path.exists(out) and os.path.getsize(out) > 1024 and _mp4_layout(out) == "faststart":
+            try:
+                os.remove(file_path)  # give the space back immediately
+            except Exception:
+                pass
+            return out, True
+        try:
+            if os.path.exists(out):
+                os.remove(out)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return file_path, False
+
+
+# ---------------------------------------------------------------------------
+# Caption / target chat
+# ---------------------------------------------------------------------------
 def _format_video_caption(title: str, source_url: str = "", meta: dict | None = None) -> str:
     clean_title = ((meta or {}).get("title") or title or "Video").strip()
     web_url = ((meta or {}).get("webpage_url") or source_url or "").strip()
@@ -514,65 +336,3 @@ def _resolve_group_chat_id(chat_id: int) -> int:
     raise RuntimeError(
         "Videos can only be uploaded to a group chat. Send the link inside a group chat or set UPLOAD_GROUP_ID (negative group chat ID)."
     )
-
-def _can_stream_video(file_path: str) -> bool:
-    """Checks whether a video file (especially a raw byte-range chunk) has a valid header/moov atom for streaming."""
-    try:
-        if not os.path.exists(file_path) or os.path.getsize(file_path) < 1024:
-            return False
-        ext = os.path.splitext(file_path)[1].lower()
-        with open(file_path, "rb") as f:
-            head = f.read(64)
-        if ext in {".mp4", ".m4v", ".mov"}:
-            # MP4/MOV typically has 'ftyp' or 'moov'/'mdat' box header; raw mid-file byte chunks often lack 'ftyp' at byte 4
-            if b"ftyp" not in head[:24] and b"moov" not in head[:32]:
-                return False
-        dur, w, h = _probe_video_meta(file_path)
-        if ext in {".mp4", ".m4v", ".mov"} and dur <= 0 and (w <= 0 or h <= 0):
-            return False
-        return True
-    except Exception:
-        return False
-
-
-def _prepare_streamable_video(file_path: str, tmp_dir: str) -> tuple[str, bool]:
-    """
-    Returns (path_to_send, is_streamable_video).
-    Always keeps video chunks/files in video mode with a preview thumbnail so Telegram
-    renders video previews consistently across parts.
-    """
-    if _can_stream_video(file_path):
-        return file_path, True
-
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if ffmpeg_bin and tmp_dir:
-        import subprocess
-        os.makedirs(tmp_dir, exist_ok=True)
-        remux_path = os.path.join(tmp_dir, "streamable_" + os.path.basename(file_path))
-        try:
-            res = subprocess.run(
-                [
-                    ffmpeg_bin, "-y", "-i", file_path,
-                    "-c", "copy", "-movflags", "+faststart",
-                    remux_path,
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=30,
-            )
-            if res.returncode == 0 and os.path.exists(remux_path) and os.path.getsize(remux_path) > 1024:
-                if _can_stream_video(remux_path):
-                    return remux_path, True
-        except Exception:
-            pass
-        try:
-            if os.path.exists(remux_path):
-                os.remove(remux_path)
-        except Exception:
-            pass
-
-    return file_path, True
-
-
-def has_ffmpeg() -> bool:
-    return shutil.which("ffmpeg") is not None

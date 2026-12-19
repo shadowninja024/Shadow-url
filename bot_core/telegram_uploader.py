@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import tempfile
 import time
 import uuid
@@ -37,6 +38,34 @@ from .media_preview import (
     _resolve_group_chat_id,
 )
 
+
+def _safe_name(title: str, file_path: str) -> str:
+    stem = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", title or "").strip(" .")[:100] or "video"
+    return stem + (os.path.splitext(file_path)[1] or ".mp4")
+
+
+async def _prepare_thumb_and_meta(file_path: str, base_dir: str, title: str, total_size: int, meta: dict | None):
+    """Unique thumbnail per file (a shared thumb.jpg made every file reuse the first thumbnail).
+    Priority: meta['thumb'] (made by the chunker) -> site thumbnail -> real frame via ffmpeg -> placeholder."""
+    meta = meta or {}
+    thumb_dir = os.path.join(base_dir, "t_" + uuid.uuid4().hex[:8])
+    os.makedirs(thumb_dir, exist_ok=True)
+    thumb = None
+    pre = str(meta.get("thumb") or "")
+    if pre and os.path.isfile(pre) and 0 < os.path.getsize(pre) <= 195 * 1024:
+        thumb = pre
+    if not thumb:
+        thumb = await _download_remote_thumb(str(meta.get("thumbnail") or ""), os.path.join(thumb_dir, "remote_thumb.jpg"))
+    dur, w, h = await asyncio.to_thread(_probe_video_meta, file_path)
+    if not thumb:
+        thumb, b_dur, b_w, b_h = await asyncio.to_thread(_build_video_thumbnail, file_path, thumb_dir, title, fmt_bytes(total_size))
+        dur, w, h = dur or b_dur, w or b_w, h or b_h
+    dur = dur or int(meta.get("duration") or 0)
+    w = w or int(meta.get("width") or 0)
+    h = h or int(meta.get("height") or 0)
+    return thumb, dur, w, h
+
+
 async def send_doc_via_bot(
     chat_id: int,
     file_path: str,
@@ -50,34 +79,20 @@ async def send_doc_via_bot(
     total_size = os.path.getsize(file_path)
     raw_kind = _media_kind(file_path)
     eff_tmp_dir = tmp_dir or os.path.dirname(os.path.abspath(file_path)) or tempfile.gettempdir()
-    streamable_ok = True
-    if raw_kind == "video":
+    title = ((meta or {}).get("title") or _friendly_title(file_path, source_url)).strip()[:120]
+    force_doc = bool((meta or {}).get("force_document"))
+    streamable_ok = not force_doc
+    if raw_kind == "video" and not force_doc:
         file_path, streamable_ok = await asyncio.to_thread(_prepare_streamable_video, file_path, eff_tmp_dir)
         total_size = os.path.getsize(file_path)
     kind = "video" if (raw_kind == "video" and streamable_ok) else ("document" if raw_kind == "video" else raw_kind)
     target_chat_id = _resolve_group_chat_id(chat_id) if raw_kind == "video" else chat_id
-    title = ((meta or {}).get("title") or _friendly_title(file_path, source_url)).strip()[:120]
     endpoint = "sendVideo" if kind == "video" else ("sendAudio" if kind == "audio" else "sendDocument")
     field_name = "video" if kind == "video" else ("audio" if kind == "audio" else "document")
 
     thumb_path, duration, width, height = (None, 0, 0, 0)
-    if raw_kind == "video" and eff_tmp_dir:
-        os.makedirs(eff_tmp_dir, exist_ok=True)
-        pre_thumb = os.path.join(eff_tmp_dir, "thumb.jpg")
-        if os.path.exists(pre_thumb) and 0 < os.path.getsize(pre_thumb) <= 195 * 1024:
-            thumb_path = pre_thumb
-        if not thumb_path:
-            remote_thumb = os.path.join(eff_tmp_dir, "remote_thumb.jpg")
-            thumb_path = await _download_remote_thumb(str((meta or {}).get("thumbnail") or ""), remote_thumb)
-        if not thumb_path:
-            thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, eff_tmp_dir, title, fmt_bytes(total_size))
-        else:
-            p_dur, p_w, p_h = await asyncio.to_thread(_probe_video_meta, file_path)
-            duration = p_dur or int((meta or {}).get("duration") or 0)
-            width = p_w or int((meta or {}).get("width") or 0)
-            height = p_h or int((meta or {}).get("height") or 0)
-        if not thumb_path or not os.path.exists(thumb_path) or os.path.getsize(thumb_path) == 0:
-            thumb_path = await asyncio.to_thread(_make_card_thumbnail, os.path.join(eff_tmp_dir, "fallback_thumb.jpg"), title, fmt_bytes(total_size))
+    if raw_kind == "video" and not force_doc:
+        thumb_path, duration, width, height = await _prepare_thumb_and_meta(file_path, eff_tmp_dir, title, total_size, meta)
 
     def on_upload_bytes(sent: int, speed: float) -> None:
         pct = (sent / total_size * 100.0) if total_size > 0 else 0.0
@@ -96,7 +111,7 @@ async def send_doc_via_bot(
                 data_payload["width"] = str(width)
             if height > 0:
                 data_payload["height"] = str(height)
-        files_payload: dict = {field_name: (f"{title}{os.path.splitext(file_path)[1] or '.mp4'}", reader)}
+        files_payload: dict = {field_name: (_safe_name(title, file_path), reader)}
         if thumb_f is not None:
             files_payload["thumbnail"] = ("thumb.jpg", thumb_f, "image/jpeg")
 
@@ -158,35 +173,20 @@ async def send_doc_via_user_session(
     total_size = os.path.getsize(file_path)
     raw_kind = _media_kind(file_path)
     eff_tmp_dir = tmp_dir or os.path.dirname(os.path.abspath(file_path)) or tempfile.gettempdir()
-    streamable_ok = True
-    if raw_kind == "video":
+    title = ((meta or {}).get("title") or _friendly_title(file_path, source_url)).strip()[:120]
+    force_doc = bool((meta or {}).get("force_document"))
+    streamable_ok = not force_doc
+    if raw_kind == "video" and not force_doc:
         file_path, streamable_ok = await asyncio.to_thread(_prepare_streamable_video, file_path, eff_tmp_dir)
         total_size = os.path.getsize(file_path)
     kind = "video" if (raw_kind == "video" and streamable_ok) else ("document" if raw_kind == "video" else raw_kind)
-    title = ((meta or {}).get("title") or _friendly_title(file_path, source_url)).strip()[:120]
-    safe_file_stem = _friendly_title(file_path, source_url)
-    out_name = f"{safe_file_stem}{os.path.splitext(file_path)[1] or '.mp4'}"
+    out_name = _safe_name(title, file_path)
     start_time = time.monotonic()
     last_ui_update = 0.0
 
     thumb_path, duration, width, height = (None, 0, 0, 0)
-    if raw_kind == "video" and eff_tmp_dir:
-        os.makedirs(eff_tmp_dir, exist_ok=True)
-        pre_thumb = os.path.join(eff_tmp_dir, "thumb.jpg")
-        if os.path.exists(pre_thumb) and 0 < os.path.getsize(pre_thumb) <= 195 * 1024:
-            thumb_path = pre_thumb
-        if not thumb_path:
-            remote_thumb = os.path.join(eff_tmp_dir, "remote_thumb.jpg")
-            thumb_path = await _download_remote_thumb(str((meta or {}).get("thumbnail") or ""), remote_thumb)
-        if not thumb_path:
-            thumb_path, duration, width, height = await asyncio.to_thread(_build_video_thumbnail, file_path, eff_tmp_dir, title, fmt_bytes(total_size))
-        else:
-            p_dur, p_w, p_h = await asyncio.to_thread(_probe_video_meta, file_path)
-            duration = p_dur or int((meta or {}).get("duration") or 0)
-            width = p_w or int((meta or {}).get("width") or 0)
-            height = p_h or int((meta or {}).get("height") or 0)
-        if not thumb_path or not os.path.exists(thumb_path) or os.path.getsize(thumb_path) == 0:
-            thumb_path = await asyncio.to_thread(_make_card_thumbnail, os.path.join(eff_tmp_dir, "fallback_thumb.jpg"), title, fmt_bytes(total_size))
+    if raw_kind == "video" and not force_doc:
+        thumb_path, duration, width, height = await _prepare_thumb_and_meta(file_path, eff_tmp_dir, title, total_size, meta)
 
     async def on_progress(current: int, total: int) -> None:
         nonlocal last_ui_update

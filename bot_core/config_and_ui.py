@@ -19,7 +19,23 @@ UPLOAD_GROUP_ID = int(
     or "0"
 )
 YTDLP_PROXY = (os.environ.get("YTDLP_PROXY") or "").strip()
-YT_COOKIES = os.environ.get("YT_COOKIES") or ""
+
+
+def _load_cookies_env() -> str:
+    """cookies.txt (Netscape format) for yt-dlp: env YT_COOKIES / COOKIES, or base64 in COOKIES_B64.
+    One file can hold youtube.com + instagram.com + other sites' cookies together."""
+    raw = os.environ.get("YT_COOKIES") or os.environ.get("COOKIES") or ""
+    b64 = (os.environ.get("COOKIES_B64") or "").strip()
+    if not raw.strip() and b64:
+        try:
+            import base64
+            raw = base64.b64decode(b64).decode("utf-8", "ignore")
+        except Exception:
+            raw = ""
+    return raw
+
+
+YT_COOKIES = _load_cookies_env()
 
 BOT_API_LIMIT_BYTES = 50 * 1024 * 1024
 PROGRESS_EDIT_INTERVAL = 2.0

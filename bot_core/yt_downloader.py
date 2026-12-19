@@ -1,7 +1,8 @@
 import asyncio
-import glob
 import os
+import shutil
 import tempfile
+import urllib.request
 import uuid
 from urllib.parse import urlparse
 
@@ -12,13 +13,12 @@ from .config_and_ui import (
     ProgressTracker,
     YTDLP_PROXY,
     cancel_keyboard,
-    get_http_client,
     has_active_job_for_url,
     missing_vars,
     send_status_msg,
     write_cookies_file,
 )
-from .media_preview import has_ffmpeg
+from .media_preview import AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS, get_ffmpeg
 from .telegram_uploader import send_document_smart
 
 YT_HOSTS = {
@@ -29,19 +29,19 @@ YT_HOSTS = {
     "youtu.be",
 }
 
-YT_CLIENT_PROFILES: list[list[str] | None] = [
-    ["ios", "tv_embedded", "web"],
-    ["android", "web"],
-    None,
-]
+# Tried in order for YouTube only (None = yt-dlp's own default clients). Other sites use a single attempt.
+YT_CLIENT_ATTEMPTS: list[list[str] | None] = [None, ["mweb"], ["web_safari"], ["android_vr"], ["tv"]]
 
-YT_FORMAT_CANDIDATES: list[str] = [
-    "best[ext=mp4]/best",
-    "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
-    "bestvideo*+bestaudio*/best",
-    "best",
-    "worst",
-]
+# yt-dlp needs a JavaScript runtime for YouTube now. Vercel has none, so a tiny static QuickJS binary (~1-2 MB)
+# is downloaded once into /tmp. Override the URL with env QJS_URL if you host your own copy.
+_QJS_URL = os.environ.get("QJS_URL") or "https://github.com/quickjs-ng/quickjs/releases/latest/download/qjs-linux-x86_64"
+_QJS_PATH = os.path.join(tempfile.gettempdir(), "qjs_bin")
+_QJS_FAILED = False
+
+_FATAL_MARKERS = (
+    "unsupported url", "private video", "video unavailable", "this video is unavailable",
+    "members-only", "members only", "has been removed", "does not exist", "no video could be found",
+)
 
 
 def is_youtube_url(url: str) -> bool:
@@ -52,60 +52,125 @@ def is_youtube_url(url: str) -> bool:
         return False
 
 
-def _build_yt_opts(clients: list[str] | None = None, cookie_path: str | None = None) -> dict:
+def _js_runtimes() -> dict:
+    global _QJS_FAILED
+    for name in ("deno", "node", "bun"):
+        p = shutil.which(name)
+        if p:
+            return {name: {"path": p}}
+    if os.path.isfile(_QJS_PATH) and os.access(_QJS_PATH, os.X_OK):
+        return {"quickjs": {"path": _QJS_PATH}}
+    if _QJS_FAILED:
+        return {}
+    try:
+        tmp = _QJS_PATH + ".tmp"
+        req = urllib.request.Request(_QJS_URL, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=40) as r, open(tmp, "wb") as f:
+            shutil.copyfileobj(r, f)
+        if os.path.getsize(tmp) < 100_000:
+            raise RuntimeError("downloaded QuickJS file is too small")
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, _QJS_PATH)
+        return {"quickjs": {"path": _QJS_PATH}}
+    except Exception as exc:
+        _QJS_FAILED = True
+        print(f"[yt] could not fetch QuickJS: {exc}", flush=True)
+        try:
+            os.remove(_QJS_PATH + ".tmp")
+        except Exception:
+            pass
+        return {}
+
+
+def _format_spec(cap_mb: int, can_merge: bool) -> str:
+    """Telegram-friendly H.264/AAC MP4 first, capped to what fits in /tmp, then progressively looser."""
+    c = f"[filesize<?{cap_mb}M]"
+    if not can_merge:  # no ffmpeg -> only single-file (progressive) formats
+        return f"b[ext=mp4]{c}/b{c}/b[ext=mp4]/b/worst"
+    return "/".join([
+        f"bv*[vcodec^=avc1]{c}+ba[ext=m4a]/b[vcodec^=avc1][acodec^=mp4a]{c}",
+        f"bv*[ext=mp4]{c}+ba[ext=m4a]/b[ext=mp4]{c}",
+        f"bv*{c}+ba/b{c}",
+        "bv*+ba/b", "best", "worst",
+    ])
+
+
+def _build_opts(tmp_dir, clients, cookie_path, yt, cap_mb, ffmpeg_bin, hook) -> dict:
     opts: dict = {
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
+        "outtmpl": os.path.join(tmp_dir, "%(id)s.%(ext)s"),
+        "format": _format_spec(cap_mb, bool(ffmpeg_bin)),
+        "merge_output_format": "mp4",
         "concurrent_fragment_downloads": 4,
+        "retries": 3,
+        "fragment_retries": 3,
+        "socket_timeout": 30,
+        "progress_hooks": [hook],
     }
+    if ffmpeg_bin:
+        opts["ffmpeg_location"] = ffmpeg_bin
     if cookie_path:
         opts["cookiefile"] = cookie_path
-    if clients:
-        opts["extractor_args"] = {"youtube": {"player_client": clients}}
     if YTDLP_PROXY:
         opts["proxy"] = YTDLP_PROXY
+    if yt:
+        runtimes = _js_runtimes()
+        if runtimes:
+            opts["js_runtimes"] = runtimes
+        opts["remote_components"] = ["ejs:github"]  # fallback source for the challenge solver scripts
+        if clients:
+            opts["extractor_args"] = {"youtube": {"player_client": clients}}
     return opts
 
 
-def _pick_yt_format(info: dict | None, allow_merge: bool) -> str | None:
-    if not isinstance(info, dict):
-        return None
-    formats = info.get("formats") or []
-    usable = [f for f in formats if f.get("url") and f.get("protocol") != "mhtml"]
-    if not usable:
-        return None
-
-    progressive = [
-        f for f in usable
-        if (f.get("vcodec") and f.get("vcodec") != "none")
-        and (f.get("acodec") and f.get("acodec") != "none")
-    ]
-    if progressive:
-        best_p = max(progressive, key=lambda f: ((f.get("height") or 0), (f.get("tbr") or 0)))
-        return str(best_p["format_id"])
-
-    if allow_merge:
-        videos = [f for f in usable if f.get("vcodec") and f.get("vcodec") != "none"]
-        audios = [f for f in usable if f.get("acodec") and f.get("acodec") != "none"]
-        if videos and audios:
-            best_v = max(videos, key=lambda f: ((f.get("height") or 0), (f.get("tbr") or 0)))
-            best_a = max(audios, key=lambda f: (f.get("abr") or f.get("tbr") or 0))
-            return f"{best_v['format_id']}+{best_a['format_id']}"
-
-    return str(usable[-1]["format_id"])
+def _collect_media(tmp_dir: str) -> list[str]:
+    allowed = VIDEO_EXTS | AUDIO_EXTS | IMAGE_EXTS
+    found: list[str] = []
+    for root, _dirs, names in os.walk(tmp_dir):
+        for n in names:
+            if os.path.splitext(n)[1].lower() in allowed:
+                found.append(os.path.join(root, n))
+    found.sort(key=lambda p: (os.path.getmtime(p), p))
+    return found
 
 
-def _download_yt_sync(
-    url: str,
-    tmp_dir: str,
-    tracker: ProgressTracker,
-    out_meta: dict | None = None,
-) -> str:
+def _wipe_partials(tmp_dir: str) -> None:
+    for n in os.listdir(tmp_dir):
+        if n == "cookies.txt":
+            continue
+        p = os.path.join(tmp_dir, n)
+        try:
+            shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
+        except Exception:
+            pass
+
+
+def _friendly_error(exc: Exception, url: str) -> str:
+    raw = " ".join(str(exc).split())
+    low = raw.lower()
+    if "not a bot" in low or "sign in to confirm" in low:
+        return ("YouTube blocked this server's IP (bot check). Add YT_COOKIES (cookies.txt exported from a logged-in "
+                "browser) and/or YTDLP_PROXY (residential proxy) in Vercel env vars.")
+    if "instagram" in url.lower() and any(k in low for k in ("login", "empty media", "rate-limit", "rate limit", "cookies", "not granting access")):
+        return "Instagram needs a logged-in session: put instagram.com cookies (cookies.txt) into YT_COOKIES."
+    if "unsupported url" in low:
+        return "This link is not supported by yt-dlp."
+    if "javascript runtime" in low or "challenge" in low:
+        return "YouTube JS challenge failed (no JS runtime). Check that QuickJS could be downloaded (env QJS_URL) or use cookies."
+    return raw[-260:] or "Download failed"
+
+
+def _download_sync(url: str, tmp_dir: str, tracker: ProgressTracker, meta: dict) -> list[str]:
     import yt_dlp
 
     cookie_path = write_cookies_file(tmp_dir)
-    allow_merge = has_ffmpeg()
+    ffmpeg_bin = get_ffmpeg()
+    yt = is_youtube_url(url)
+    free_mb = shutil.disk_usage(tmp_dir).free // (1024 * 1024)
+    # merge needs video + audio + output on disk at once -> ~2.4x the final size
+    cap_mb = max(30, int((free_mb - 24) / (2.4 if ffmpeg_bin else 1.2)))
 
     def hook(d: dict) -> None:
         if tracker.is_cancelled():
@@ -115,78 +180,52 @@ def _download_yt_sync(
             total = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
             speed = float(d.get("speed") or 0.0)
             pct = (downloaded / total * 100.0) if total > 0 else 0.0
-            tracker.update_from_thread("⬇️ Downloading YouTube...", pct, speed, downloaded, total)
+            tracker.update_from_thread("⬇️ Downloading...", pct, speed, downloaded, total)
 
     last_err: Exception | None = None
-    for clients in YT_CLIENT_PROFILES:
+    for clients in (YT_CLIENT_ATTEMPTS if yt else [None]):
         if tracker.is_cancelled():
             raise JobCancelled()
-        base_opts = _build_yt_opts(clients=clients, cookie_path=cookie_path)
-
-        inspected_info: dict = {}
-        picked_fmt: str | None = None
+        opts = _build_opts(tmp_dir, clients, cookie_path, yt, cap_mb, ffmpeg_bin, hook)
         try:
-            inspect_opts = dict(base_opts)
-            inspect_opts["skip_download"] = True
-            with yt_dlp.YoutubeDL(inspect_opts) as ydl_i:
-                info = ydl_i.extract_info(url, download=False)
-                if isinstance(info, dict):
-                    inspected_info = info
-                    picked_fmt = _pick_yt_format(info, allow_merge=allow_merge)
-        except JobCancelled:
-            raise
-        except Exception as e:
-            last_err = e
-
-        fmt_queue: list[str] = []
-        if picked_fmt:
-            fmt_queue.append(picked_fmt)
-        for cand in YT_FORMAT_CANDIDATES:
-            if cand not in fmt_queue:
-                fmt_queue.append(cand)
-
-        for fmt_spec in fmt_queue:
+            try:
+                ydl = yt_dlp.YoutubeDL(opts)
+            except Exception:  # older yt-dlp without these options
+                opts.pop("js_runtimes", None)
+                opts.pop("remote_components", None)
+                ydl = yt_dlp.YoutubeDL(opts)
+            with ydl:
+                info = ydl.extract_info(url, download=True)
             if tracker.is_cancelled():
                 raise JobCancelled()
-            dl_opts = dict(base_opts)
-            dl_opts.update({
-                "outtmpl": os.path.join(tmp_dir, "%(title).80s.%(ext)s"),
-                "format": fmt_spec,
-                "progress_hooks": [hook],
-            })
-            try:
-                with yt_dlp.YoutubeDL(dl_opts) as ydl_d:
-                    dl_info = ydl_d.extract_info(url, download=True)
-                    if tracker.is_cancelled():
-                        raise JobCancelled()
-                    src_info = dl_info if isinstance(dl_info, dict) else inspected_info
-                    if out_meta is not None and isinstance(src_info, dict):
-                        out_meta["title"] = str(src_info.get("title") or "").strip()
-                        out_meta["thumbnail"] = str(src_info.get("thumbnail") or "").strip()
-                        out_meta["duration"] = int(float(src_info.get("duration") or 0))
-                        out_meta["width"] = int(src_info.get("width") or 0)
-                        out_meta["height"] = int(src_info.get("height") or 0)
-                        out_meta["webpage_url"] = str(src_info.get("webpage_url") or url).strip()
-                    prepared = ydl_d.prepare_filename(dl_info)
-                    if os.path.exists(prepared):
-                        return prepared
-                    files = glob.glob(os.path.join(tmp_dir, "*"))
-                    if files:
-                        return max(files, key=os.path.getsize)
-            except JobCancelled:
-                raise
-            except Exception as exc:
-                last_err = exc
-                if "Requested format is not available" in str(exc):
-                    continue
+            files = _collect_media(tmp_dir)
+            if files:
+                main = info if isinstance(info, dict) else {}
+                entries = main.get("entries")
+                if entries:
+                    entries = [e for e in entries if isinstance(e, dict)]
+                    main = entries[0] if entries else main
+                meta["title"] = str(main.get("title") or (info or {}).get("title") or "").strip()
+                meta["thumbnail"] = str(main.get("thumbnail") or "").strip()
+                meta["duration"] = int(float(main.get("duration") or 0))
+                meta["width"] = int(main.get("width") or 0)
+                meta["height"] = int(main.get("height") or 0)
+                meta["webpage_url"] = str(main.get("webpage_url") or url).strip()
+                return files
+            last_err = RuntimeError("yt-dlp finished but produced no media file")
+        except JobCancelled:
+            raise
+        except Exception as exc:
+            if tracker.is_cancelled():
+                raise JobCancelled()
+            last_err = exc
+            if any(k in str(exc).lower() for k in _FATAL_MARKERS):
                 break
-
-    if last_err is not None:
-        raise last_err
-    raise RuntimeError("YouTube download failed")
+        _wipe_partials(tmp_dir)
+    raise last_err or RuntimeError("Download failed")
 
 
-async def handle_youtube_url(chat_id: int, url: str) -> None:
+async def handle_ytdlp_url(chat_id: int, url: str) -> None:
     missing = missing_vars()
     if missing:
         await send_status_msg(chat_id, f"Missing vars: {', '.join(missing)}")
@@ -201,37 +240,55 @@ async def handle_youtube_url(chat_id: int, url: str) -> None:
     loop = asyncio.get_running_loop()
     msg_id = await send_status_msg(
         chat_id,
-        "⬇️ Starting YouTube download...\n[□□□□□□□□□□□□] 0.0%",
+        "⬇️ Starting download...\n[□□□□□□□□□□□□] 0.0%",
         reply_markup=cancel_keyboard(job_id),
     )
     tracker = ProgressTracker(chat_id, msg_id, job_id, loop)
     tmp_dir = tempfile.mkdtemp(prefix="shadow_yt_")
-    yt_meta: dict = {}
+    meta: dict = {}
 
     try:
-        file_path = await asyncio.to_thread(_download_yt_sync, url, tmp_dir, tracker, yt_meta)
+        files = await asyncio.to_thread(_download_sync, url, tmp_dir, tracker, meta)
         if tracker.is_cancelled():
             raise JobCancelled()
 
-        size = os.path.getsize(file_path)
-        stage_label = "⬆️ Uploading (User Session)..." if size > BOT_API_LIMIT_BYTES else "⬆️ Uploading..."
+        total_files = len(files)
+        base_title = meta.get("title") or ""
+        for idx, fpath in enumerate(files, start=1):
+            if tracker.is_cancelled():
+                raise JobCancelled()
+            size = os.path.getsize(fpath)
+            stage = "⬆️ Uploading (User Session)..." if size > BOT_API_LIMIT_BYTES else "⬆️ Uploading..."
+            if total_files > 1:
+                stage = f"{stage} [{idx}/{total_files}]"
+            await tracker.edit(
+                tracker.render(stage, 0.0, 0.0, 0, size),
+                reply_markup=cancel_keyboard(job_id),
+                force=True,
+            )
+            item_meta = dict(meta)
+            if total_files > 1:
+                item_meta["title"] = f"{base_title or 'Media'} ({idx}/{total_files})"
+                if idx > 1:
+                    item_meta.pop("thumbnail", None)  # site thumbnail belongs to item 1 only
+            await send_document_smart(chat_id, fpath, tracker, tmp_dir=tmp_dir, source_url=url, meta=item_meta)
+            try:
+                os.remove(fpath)
+            except Exception:
+                pass
         await tracker.edit(
-            tracker.render(stage_label, 0.0, 0.0, 0, size),
-            reply_markup=cancel_keyboard(job_id),
-            force=True,
-        )
-        await send_document_smart(chat_id, file_path, tracker, tmp_dir=tmp_dir, source_url=url, meta=yt_meta)
-        await tracker.edit(
-            tracker.render("✅ Uploaded", 100.0, 0.0, size, size),
+            f"✅ Uploaded {total_files} file(s)" if total_files > 1 else "✅ Uploaded",
             reply_markup={"inline_keyboard": []},
             force=True,
         )
     except JobCancelled:
         await tracker.edit("⛔ Cancelled.", reply_markup={"inline_keyboard": []}, force=True)
     except Exception as e:
-        tb_tail = str(e).splitlines()[-1][:260]
-        await tracker.edit(f"❌ YouTube Error: {tb_tail}", reply_markup={"inline_keyboard": []}, force=True)
+        await tracker.edit(f"❌ Error: {_friendly_error(e, url)}", reply_markup={"inline_keyboard": []}, force=True)
     finally:
         ACTIVE_JOBS.pop(job_id, None)
-        import shutil
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+# Backwards-compatible name (bot_core/__init__.py imports this one).
+handle_youtube_url = handle_ytdlp_url

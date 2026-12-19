@@ -8,10 +8,14 @@ from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
 from .config_and_ui import ACTIVE_JOBS, fmt_bytes, send_status_msg
+from .media_preview import PART_BYTES
 
 LARGE_TASK_THRESHOLD_BYTES = 200 * 1024 * 1024
 SMALL_TASK_ASSUMED_BYTES = 25 * 1024 * 1024
 SAFETY_HEADROOM_BYTES = int((os.environ.get("TMP_SAFETY_HEADROOM_MB") or "16").strip() or "16") * 1024 * 1024
+# A big file is cut into parts and processed ONE part at a time, so it only needs ~2 parts of /tmp (cut + faststart),
+# not the size of the whole file (the old check made every big direct link wait in the queue forever).
+CHUNK_WORKING_SET_BYTES = 2 * PART_BYTES + 32 * 1024 * 1024
 MAX_SMALL_PARALLEL_TASKS = int((os.environ.get("MAX_PARALLEL_TASKS") or "2").strip() or "2")
 
 
@@ -31,15 +35,12 @@ def _path_size(path: str) -> int:
         return 0
 
 
-def purge_tmp(min_age_s: float = 0.0) -> dict:
-    """Delete leftovers in /tmp (old downloads, copied binaries, caches) and report what was there.
-    Entries modified less than `min_age_s` seconds ago are kept (a job may be using them)."""
+def purge_tmp(min_age_s: float = 0.0, report: bool = False) -> dict:
+    """Delete this bot's own leftovers in /tmp (shadow_* job dirs). Entries newer than `min_age_s` seconds are kept.
+    SAFETY: never deletes anything else - Vercel keeps the installed Python packages in /tmp, and ffmpeg_bin / qjs_bin
+    are tools the bot needs (re-copying ffmpeg costs ~75 MB each time). `report=True` also sizes everything (slow)."""
     base = tempfile.gettempdir()
-    # SAFETY: only ever delete this bot's own leftovers. Vercel installs the Python packages (fastapi, anyio,
-    # numpy, ...) into /tmp at runtime - deleting anything else would break the whole app.
     keep = {"shadow_live_progress.json"}
-    ours = ("shadow_",)
-    ours_exact = {"ffmpeg_bin"}
     try:
         u = shutil.disk_usage(base)
         before = {"total": u.total, "used": u.used, "free": u.free}
@@ -52,15 +53,16 @@ def purge_tmp(min_age_s: float = 0.0) -> dict:
     except Exception:
         entries = []
     for e in entries:
-        size = _path_size(e.path)
+        deletable = e.name.startswith("shadow_") and e.name not in keep
         try:
             young = (now - e.stat(follow_symlinks=False).st_mtime) < min_age_s
         except OSError:
             young = False
-        deletable = (e.name.startswith(ours) or e.name in ours_exact) and e.name not in keep
         if not deletable or young:
-            kept.append({"name": e.name, "size": fmt_bytes(size)})
+            if report:
+                kept.append({"name": e.name, "size": fmt_bytes(_path_size(e.path)), "_b": _path_size(e.path)})
             continue
+        size = _path_size(e.path)
         try:
             if e.is_dir(follow_symlinks=False):
                 shutil.rmtree(e.path, ignore_errors=True)
@@ -68,9 +70,12 @@ def purge_tmp(min_age_s: float = 0.0) -> dict:
                 os.remove(e.path)
             removed.append({"name": e.name, "size": fmt_bytes(size), "_b": size})
         except Exception:
-            kept.append({"name": e.name, "size": fmt_bytes(size)})
+            pass
     removed.sort(key=lambda x: -x["_b"])
+    kept.sort(key=lambda x: -x["_b"])
     freed = sum(r.pop("_b") for r in removed)
+    for k in kept:
+        k.pop("_b", None)
     try:
         after_free = shutil.disk_usage(base).free
     except Exception:
@@ -83,7 +88,7 @@ def purge_tmp(min_age_s: float = 0.0) -> dict:
         "free_after": fmt_bytes(after_free),
         "removed_from_tmp": fmt_bytes(freed),
         "removed": removed[:15],
-        "kept": kept[:15],
+        "kept_biggest_first": kept[:15],
     }
 
 
@@ -139,6 +144,8 @@ class SpaceAwareTaskScheduler:
         free_bytes = self.get_free_disk_bytes()
         is_large = task.estimated_bytes >= LARGE_TASK_THRESHOLD_BYTES
         req_bytes = max(task.estimated_bytes, SMALL_TASK_ASSUMED_BYTES)
+        if is_large and task.label != "ZIP Archive":
+            req_bytes = min(req_bytes, CHUNK_WORKING_SET_BYTES)
 
         if self.is_large_task_active():
             return False, "a >200 MB download/upload is currently running"
