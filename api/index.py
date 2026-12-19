@@ -213,8 +213,8 @@ def _resolve_target_chat_id(explicit_chat_id: int | None) -> int | None:
     return None
 
 
-def _default_snapshot() -> dict[str, object]:
-    return {
+def _status_payload() -> dict:
+    snap = TASK_SCHEDULER.queue_snapshot() if TASK_SCHEDULER is not None else {
         "running_count": len(ACTIVE_JOBS),
         "queued_count": 0,
         "reserved_bytes": 0,
@@ -222,10 +222,6 @@ def _default_snapshot() -> dict[str, object]:
         "large_task_active": False,
         "queued_items": [],
     }
-
-
-def _status_payload() -> dict:
-    snap = TASK_SCHEDULER.queue_snapshot() if TASK_SCHEDULER is not None else _default_snapshot()
     return {
         "working": True,
         "missing_vars": missing_vars(),
@@ -294,12 +290,17 @@ async def _safe_store() -> dict:
 def _safe_snapshot() -> dict:
     try:
         if TASK_SCHEDULER is not None:
-            snap = TASK_SCHEDULER.queue_snapshot()
-            if isinstance(snap, dict):
-                return snap
+            return TASK_SCHEDULER.queue_snapshot()
     except Exception:
         pass
-    return _default_snapshot()
+    return {
+        "running_count": len(ACTIVE_JOBS),
+        "queued_count": 0,
+        "reserved_bytes": 0,
+        "free_disk_bytes": 0,
+        "large_task_active": False,
+        "queued_items": [],
+    }
 
 
 @app.get("/api/web/progress")
@@ -484,11 +485,11 @@ async def _process_webhook_inner(data: dict):
     raw_cmd = text.split()[0].split("@", 1)[0].lower() if text.startswith("/") else ""
 
     if raw_cmd in {"/status", "/queue"}:
-        snap = TASK_SCHEDULER.queue_snapshot() if TASK_SCHEDULER is not None else _default_snapshot()
-        free_b = int(snap.get("free_disk_bytes") or 0)
-        res_b = int(snap.get("reserved_bytes") or 0)
-        running_c = int(snap.get("running_count") or 0)
-        queued_c = int(snap.get("queued_count") or 0)
+        snap = TASK_SCHEDULER.queue_snapshot()
+        free_b = int(snap["free_disk_bytes"])
+        res_b = int(snap["reserved_bytes"])
+        running_c = int(snap["running_count"])
+        queued_c = int(snap["queued_count"])
         total_slots = max(running_c + queued_c, 1)
         filled = min(10, round((running_c / total_slots) * 10))
         bar = "■" * filled + "□" * (10 - filled)
@@ -539,7 +540,7 @@ async def _process_webhook_inner(data: dict):
 async def web_cleanup():
     """Frees /tmp and shows what was using it. Open https://<your-app>/api/web/cleanup in a browser."""
     from bot_core.space_scheduler import purge_tmp
-    busy = bool(TASK_SCHEDULER.has_any_ongoing()) if TASK_SCHEDULER is not None else False
+    busy = bool(TASK_SCHEDULER.has_any_ongoing())
     return JSONResponse(await asyncio.to_thread(purge_tmp, 300.0 if busy else 0.0, True))
 
 
