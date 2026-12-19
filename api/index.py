@@ -68,7 +68,7 @@ async def _auto_free_tmp() -> None:
     """If this instance's /tmp is nearly full, delete leftovers from old/failed jobs."""
     try:
         from bot_core.space_scheduler import purge_tmp
-        if TASK_SCHEDULER is None or TASK_SCHEDULER.get_free_disk_bytes() > 300 * 1024 * 1024:
+        if TASK_SCHEDULER is None or TASK_SCHEDULER.get_free_disk_bytes() > 150 * 1024 * 1024:
             return
         busy = TASK_SCHEDULER.has_any_ongoing()
         info = await asyncio.to_thread(purge_tmp, 300.0 if busy else 0.0)
@@ -541,7 +541,7 @@ async def web_cleanup():
     """Frees /tmp and shows what was using it. Open https://<your-app>/api/web/cleanup in a browser."""
     from bot_core.space_scheduler import purge_tmp
     busy = bool(TASK_SCHEDULER.has_any_ongoing())
-    return JSONResponse(await asyncio.to_thread(purge_tmp, 300.0 if busy else 0.0))
+    return JSONResponse(await asyncio.to_thread(purge_tmp, 300.0 if busy else 0.0, True))
 
 
 @app.get("/")
