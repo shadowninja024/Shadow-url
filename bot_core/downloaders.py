@@ -87,62 +87,40 @@ async def _run_time_split_download(
     ff: str,
 ) -> int:
     """
-    Cuts the remote video with `ffmpeg -c copy` targeting ~PART_BYTES (200 MB) per file
-    using measured average bitrate and remaining bytes, while keeping each part streamable.
+    Cuts the remote video BY TIME with `ffmpeg -c copy` straight from the URL (HTTP range requests),
+    so every part is a complete, independently playable file with its own header (moov) and
+    +faststart, instead of a raw byte slice that only the first part can play.
     """
     dur = await _ff_probe_duration(ff, url, headers)
-    if dur <= 0 or total_bytes <= 0:
-        raise _SplitUnavailable("could not read duration or total size")
-
-    target_part_bytes = PART_BYTES
-    avg_bps = total_bytes / dur
-    est_total_parts = max(2, math.ceil(total_bytes / target_part_bytes))
-
-    start_sec = 0.0
-    actual_written_bytes = 0
+    if dur <= 0:
+        raise _SplitUnavailable("could not read duration")
+    total_parts = max(2, math.ceil(total_bytes / PART_BYTES))
+    seg = dur / total_parts
     sent_parts = 0
-    idx = 0
 
-    while start_sec < dur - 0.5:
+    for idx in range(1, total_parts + 1):
         if tracker.is_cancelled():
             raise JobCancelled()
-
-        remaining_bytes = max(0, total_bytes - actual_written_bytes)
-        if remaining_bytes < 1024 * 1024 and sent_parts >= 1:
-            break
-
-        idx += 1
-        display_total = max(est_total_parts, idx + (1 if remaining_bytes > target_part_bytes else 0))
-        part_path = os.path.join(tmp_dir, f"{clean_stem}.part{idx:02d}of{display_total:02d}{ext}")
+        part_path = os.path.join(tmp_dir, f"{clean_stem}.part{idx:02d}of{total_parts:02d}{ext}")
         part_thumb_dir = os.path.join(tmp_dir, f"thumb_part_{idx:02d}")
-
-        # Estimate segment duration to hit ~target_part_bytes; if little remains, take the rest.
-        if remaining_bytes <= int(target_part_bytes * 1.25):
-            seg_dur = max(1.0, dur - start_sec)
-            is_last_cut = True
-        else:
-            seg_dur = max(5.0, min(dur - start_sec, target_part_bytes / max(avg_bps, 1.0)))
-            is_last_cut = False
-
+        start = seg * (idx - 1)
         cmd = [
             ff, "-hide_banner", "-loglevel", "error", "-nostdin",
-            *_ff_input_args(headers), "-ss", f"{start_sec:.3f}", "-i", url,
+            *_ff_input_args(headers), "-ss", f"{start:.3f}", "-i", url,
         ]
-        if not is_last_cut:
-            cmd += ["-t", f"{seg_dur:.3f}"]
+        if idx < total_parts:
+            cmd += ["-t", f"{seg:.3f}"]
         cmd += [
             "-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy",
             "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
             "-progress", "pipe:1", "-nostats", "-y", part_path,
         ]
-
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
             err_task = asyncio.create_task(proc.stderr.read())
             t0 = time.monotonic()
-            part_elapsed_sec = 0.0
             try:
                 while True:
                     try:
@@ -156,48 +134,37 @@ async def _run_time_split_download(
                     txt = line.decode("utf-8", "ignore").strip()
                     if txt.startswith("out_time_us=") or txt.startswith("out_time_ms="):
                         try:
-                            part_elapsed_sec = max(0.0, int(txt.split("=", 1)[1]) / 1_000_000.0)
+                            part_sec = int(txt.split("=", 1)[1]) / 1_000_000.0
                         except Exception:
                             continue
-                        done_sec = min(dur, start_sec + part_elapsed_sec)
-                        pct = (done_sec / dur) * 100.0
-                        est_done = min(total_bytes, actual_written_bytes + int(part_elapsed_sec * avg_bps))
+                        done_sec = min(dur, start + max(part_sec, 0.0))
+                        pct = done_sec / dur * 100.0
+                        est_done = int(total_bytes * (done_sec / dur))
                         speed = est_done / max(time.monotonic() - t0, 0.05) if idx == 1 else 0.0
                         await tracker.edit(
-                            tracker.render(
-                                f"⬇️ {prefix_tag}Cutting part {idx}/~{display_total}...".replace("  ", " "),
-                                pct, speed, est_done, total_bytes,
-                            ),
+                            tracker.render(f"⬇️ {prefix_tag}Cutting part {idx}/{total_parts}...".replace("  ", " "),
+                                           pct, speed, est_done, total_bytes),
                             reply_markup=cancel_keyboard(tracker.job_id),
                         )
                 rc = await proc.wait()
             finally:
                 if proc.returncode is None:
                     proc.kill()
-
             err_txt = (await err_task).decode("utf-8", "ignore").strip()[-300:]
             if rc != 0 or not os.path.exists(part_path) or os.path.getsize(part_path) < 1024:
                 if sent_parts == 0:
                     raise _SplitUnavailable(err_txt or f"ffmpeg exit {rc}")
-                raise RuntimeError(f"ffmpeg failed on part {idx}: {err_txt}")
+                raise RuntimeError(f"ffmpeg failed on part {idx}/{total_parts}: {err_txt}")
 
             fsize = os.path.getsize(part_path)
-            actual_written_bytes += fsize
-            advanced_sec = part_elapsed_sec if part_elapsed_sec > 0.5 else seg_dur
-            start_sec += advanced_sec
-
-            # Recompute average bitrate from real output so later ~200 MB cuts stay accurate
-            if start_sec > 1.0 and actual_written_bytes > 0:
-                avg_bps = actual_written_bytes / start_sec
-
             stage = "⬆️ Uploading Part (User Session)..." if fsize > BOT_API_LIMIT_BYTES else "⬆️ Uploading Part..."
             await tracker.edit(
-                tracker.render(f"{stage} {prefix_tag}[{idx}]".strip(), 0.0, 0.0, 0, fsize),
+                tracker.render(f"{stage} {prefix_tag}[{idx}/{total_parts}]".strip(), 0.0, 0.0, 0, fsize),
                 reply_markup=cancel_keyboard(tracker.job_id),
                 force=True,
             )
             os.makedirs(part_thumb_dir, exist_ok=True)
-            part_title = f"{clean_stem} (Part {idx})"
+            part_title = f"{clean_stem} (Part {idx}/{total_parts})"
             thumb_path, p_dur, p_w, p_h = await asyncio.to_thread(
                 _build_video_thumbnail, part_path, part_thumb_dir, part_title, fmt_bytes(fsize)
             )
@@ -209,7 +176,7 @@ async def _run_time_split_download(
                     "thumb": thumb_path,
                     "width": p_w,
                     "height": p_h,
-                    "duration": p_dur or int(advanced_sec),
+                    "duration": p_dur or int(seg),
                     "supports_streaming": True,
                 },
             )
@@ -221,7 +188,6 @@ async def _run_time_split_download(
             except Exception:
                 pass
             shutil.rmtree(part_thumb_dir, ignore_errors=True)
-
     return sent_parts
 
 def _cleanup_stale_temp_dirs(keep_prefix: str = "") -> None:
